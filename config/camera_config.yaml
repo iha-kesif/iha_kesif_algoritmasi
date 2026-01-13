@@ -1,0 +1,59 @@
+# Camera Configuration for Fixed-Wing UAV
+
+camera:
+    # Camera parameters
+    width: 1920
+    height: 1080
+    fps: 30
+    fov: 1.3962634 # 80 degrees in radians
+
+    # Camera frame
+    frame_id: "camera_link"
+
+    # Image topics
+    image_topic: "/camera/image_raw"
+    camera_info_topic: "/camera/camera_info"
+
+    # Gimbal parameters (if used)
+    gimbal:
+        enabled: false
+        pitch_range: [-90, 30] # degrees
+        yaw_range: [-180, 180] # degrees
+
+    # Recording
+    record:
+        enabled: false
+        path: "~/uav_recordings"
+        format: "mp4"
+
+# Object detection parameters
+object_detection:
+    # YOLO model
+    model: "yolov8n" # yolov8n, yolov8s, yolov8m, yolov8l, yolov8x
+    confidence_threshold: 0.5
+    iou_threshold: 0.45
+
+    # Classes to detect
+    target_classes:
+        - "car"
+        - "truck"
+        - "bus"
+
+    # Processing
+    skip_frames: 2 # Process every Nth frame
+    max_detections: 50
+
+# License plate recognition
+plate_recognition:
+    # OCR settings
+    ocr_languages: ["tr"] # Turkish
+    min_confidence: 0.6
+
+    # Plate format (Turkey)
+    plate_pattern: "^[0-9]{2}[A-Z]{1,3}[0-9]{2,4}$"
+
+    # Processing
+    preprocessing:
+        resize_factor: 2.0
+        apply_clahe: true
+        denoise: true

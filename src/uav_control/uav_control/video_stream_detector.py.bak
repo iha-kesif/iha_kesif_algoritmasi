@@ -1,0 +1,1400 @@
+#!/usr/bin/env python3
+"""
+Video Stream Detector
+
+- Kaynak: ROS2 topic, UDP, webcam, dosya
+- Opsiyonel YOLO nesne tanıma
+- MAVROS telemetry ile tespitlerin GNSS geolokasyonu
+- Rota planlama ve waypoint otomasyonu
+"""
+
+import argparse
+import math
+import os
+import sys
+import threading
+import time
+from collections import deque
+
+import cv2
+import numpy as np
+
+# Lokal modüller
+from gnss_utils import (
+    quaternion_to_euler,
+    ned_to_gnss,
+    gnss_distance,
+    nearest_neighbor_tour,
+    astar_tour,
+)
+from route_planner import TelemetryReader, RoutePlanner
+
+# ---------------------------------------------------------------------------
+# Kalibrasyon sabitleri
+# ---------------------------------------------------------------------------
+
+EARTH_RADIUS_M = 6371000.0
+DEG_TO_RAD = math.pi / 180.0
+RAD_TO_DEG = 180.0 / math.pi
+
+# Gazebo kamera FOV (SDF'den)
+DEFAULT_HORIZONTAL_FOV = 114.59  # deg
+DEFAULT_VERTICAL_FOV = 99.23     # deg
+
+# Kamera merkez bias (px)
+CAMERA_CENTER_OFFSET_X = 0.0
+CAMERA_CENTER_OFFSET_Y = 0.0
+
+# Açı düzeltme çarpanları
+HORIZONTAL_ANGLE_CORRECTION = 1.0
+VERTICAL_ANGLE_CORRECTION = 1.0
+
+# NED / heading düzeltmeleri
+NED_Z_OFFSET = 0.0       # hedef yer seviyesi için 0
+HEADING_OFFSET_DEG = 0.0
+
+# ---------------------------------------------------------------------------
+# ROS2 / YOLO opsiyonel import
+# ---------------------------------------------------------------------------
+
+ROS2_AVAILABLE = False
+try:
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import Image
+    ROS2_AVAILABLE = True
+except ImportError:
+    pass
+
+try:
+    from ultralytics import YOLO
+    YOLO_AVAILABLE = True
+except ImportError:
+    YOLO_AVAILABLE = False
+
+
+# ---------------------------------------------------------------------------
+# Yardımcı fonksiyonlar
+# ---------------------------------------------------------------------------
+
+def quaternion_to_euler(quat):
+    """Quaternion -> (roll, pitch, yaw) in degrees."""
+    x, y, z, w = quat.x, quat.y, quat.z, quat.w
+
+    sinr_cosp = 2 * (w * x + y * z)
+    cosr_cosp = 1 - 2 * (x * x + y * y)
+    roll = math.atan2(sinr_cosp, cosr_cosp)
+
+    sinp = 2 * (w * y - z * x)
+    pitch = math.copysign(math.pi / 2, sinp) if abs(sinp) >= 1 else math.asin(sinp)
+
+    siny_cosp = 2 * (w * z + x * y)
+    cosy_cosp = 1 - 2 * (y * y + z * z)
+    yaw = math.atan2(siny_cosp, cosy_cosp)
+
+    roll_deg = math.degrees(roll)
+    pitch_deg = math.degrees(pitch)
+    yaw_deg = math.degrees(yaw)
+    if yaw_deg < 0:
+        yaw_deg += 360
+    return roll_deg, pitch_deg, yaw_deg
+
+
+def ned_to_gnss(home_lat, home_lon, home_alt, ned_x, ned_y, ned_z):
+    """NED (North-East-Down) -> GNSS (lat/lon/alt)."""
+    lat_rad = home_lat * DEG_TO_RAD
+    e2 = 0.00669437999014132  # WGS84 excentricity^2
+
+    M = EARTH_RADIUS_M * (1 - e2) / (1 - e2 * math.sin(lat_rad) ** 2) ** 1.5
+    N = EARTH_RADIUS_M / math.sqrt(1 - e2 * math.sin(lat_rad) ** 2)
+
+    dlat = ned_x / M
+    dlon = ned_y / (N * math.cos(lat_rad))
+    dalt = -ned_z
+
+    target_lat = home_lat + dlat * RAD_TO_DEG
+    target_lon = home_lon + dlon * RAD_TO_DEG
+    target_alt = home_alt + dalt
+    return target_lat, target_lon, target_alt
+
+
+def gnss_distance(lat1, lon1, lat2, lon2):
+    """İki GNSS noktası arasındaki mesafe ve bearing."""
+    lat1_rad = lat1 * DEG_TO_RAD
+    lat2_rad = lat2 * DEG_TO_RAD
+    dlon = (lon2 - lon1) * DEG_TO_RAD
+
+    a = (math.sin((lat2_rad - lat1_rad) / 2) ** 2 +
+         math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(dlon / 2) ** 2)
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    distance_m = EARTH_RADIUS_M * c
+
+    y = math.sin(dlon) * math.cos(lat2_rad)
+    x = (math.cos(lat1_rad) * math.sin(lat2_rad) -
+         math.sin(lat1_rad) * math.cos(lat2_rad) * math.cos(dlon))
+    bearing_rad = math.atan2(y, x)
+    bearing_deg = bearing_rad * RAD_TO_DEG
+    if bearing_deg < 0:
+        bearing_deg += 360
+    return distance_m, bearing_deg
+
+
+def nearest_neighbor_tour(origin, targets):
+    """Basit NN turu: origin'den başlayıp hedefleri dolaşır ve geri döner."""
+    if not targets:
+        return [], 0.0
+
+    remaining = targets.copy()
+    current = origin
+    tour = []
+    total = 0.0
+
+    while remaining:
+        best = None
+        best_dist = None
+        for i, t in enumerate(remaining):
+            d, _ = gnss_distance(current[0], current[1], t[0], t[1])
+            if best is None or d < best_dist:
+                best = i
+                best_dist = d
+        target = remaining.pop(best)
+        tour.append(target)
+        total += best_dist
+        current = target
+
+    # return to origin
+    back, _ = gnss_distance(current[0], current[1], origin[0], origin[1])
+    total += back
+    return tour, total
+
+
+def astar_tour(origin, targets):
+    """Küçük hedef setleri için A* tabanlı TSP (mask/index) çözümü."""
+    if not targets:
+        return [], 0.0
+
+    import heapq
+
+    nodes = [origin] + targets  # 0: origin, 1..n targets
+    n = len(nodes)
+    goal_mask = (1 << n) - 1
+
+    def dist(i, j):
+        return gnss_distance(nodes[i][0], nodes[i][1], nodes[j][0], nodes[j][1])[0]
+
+    # heuristic: min spanning to origin lower bound (cheap: 0)
+    def h(mask, idx):
+        return 0.0
+
+    start = (1 << 0, 0)
+    pq = [(0.0 + h(*start), 0.0, start, [])]  # f, g, state, path_indices
+    visited = {}
+
+    while pq:
+        f, g, (mask, idx), path = heapq.heappop(pq)
+        if visited.get((mask, idx), 1e9) <= g:
+            continue
+        visited[(mask, idx)] = g
+
+        if mask == goal_mask:
+            g_back = g + dist(idx, 0)
+            return path, g_back
+
+        for j in range(1, n):
+            if mask & (1 << j):
+                continue
+            g2 = g + dist(idx, j)
+            m2 = mask | (1 << j)
+            path2 = path + [j]
+            f2 = g2 + h(m2, j)
+            heapq.heappush(pq, (f2, g2, (m2, j), path2))
+
+    return [], 0.0
+
+
+# ---------------------------------------------------------------------------
+# Telemetry
+# ---------------------------------------------------------------------------
+
+class TelemetryReader:
+    """MAVROS telemetry okuyucu (pose + yaw + GNSS)."""
+
+    def __init__(self, node, pose_topic="/mavros/local_position/pose"):
+        self.node = node
+        self.lock = threading.Lock()
+        self.latest_pose = None
+        self.latest_yaw_deg = None
+        self.heading_deg = None
+        self.ready = False
+
+        self.gnss_lat = 0.0
+        self.gnss_lon = 0.0
+        self.gnss_alt = 0.0
+        self.gnss_ready = False
+        self.rel_alt = None
+
+        from geometry_msgs.msg import PoseStamped
+        from sensor_msgs.msg import NavSatFix
+        from std_msgs.msg import Float64
+
+        qos_profile = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+
+        self.node.create_subscription(
+            PoseStamped, pose_topic, self._pose_cb, qos_profile
+        )
+        self.node.create_subscription(
+            NavSatFix, "/mavros/global_position/global", self._gnss_cb, qos_profile
+        )
+        self.node.create_subscription(
+            Float64, "/mavros/global_position/compass_hdg", self._heading_cb, qos_profile
+        )
+        self.node.create_subscription(
+            Float64, "/mavros/global_position/rel_alt", self._rel_alt_cb, qos_profile
+        )
+
+        print(f"[TelemetryReader] Telemetry dinleniyor: {pose_topic}")
+        print("[TelemetryReader] GNSS dinleniyor: /mavros/global_position/global")
+
+    def _pose_cb(self, msg):
+        try:
+            _, _, yaw = quaternion_to_euler(msg.pose.orientation)
+            with self.lock:
+                self.latest_pose = msg.pose
+                self.latest_yaw_deg = yaw
+                if not self.ready:
+                    print(f"[TelemetryReader] ✓ Telemetry OK (yaw={yaw:.1f}°)")
+                    self.ready = True
+        except Exception as e:
+            print(f"[TelemetryReader] Hata: {e}")
+
+    def _gnss_cb(self, msg):
+        try:
+            with self.lock:
+                self.gnss_lat = msg.latitude
+                self.gnss_lon = msg.longitude
+                self.gnss_alt = msg.altitude
+                if not self.gnss_ready:
+                    print(
+                        f"[TelemetryReader] ✓ GNSS: "
+                        f"lat={self.gnss_lat:.6f}, lon={self.gnss_lon:.6f}, alt={self.gnss_alt:.1f}m"
+                    )
+                    self.gnss_ready = True
+        except Exception as e:
+            print(f"[TelemetryReader] GNSS Hata: {e}")
+
+    def _heading_cb(self, msg):
+        try:
+            with self.lock:
+                self.heading_deg = float(msg.data)
+        except Exception:
+            pass
+
+    def _rel_alt_cb(self, msg):
+        try:
+            with self.lock:
+                self.rel_alt = float(msg.data)
+        except Exception:
+            pass
+
+    def get_pose(self):
+        with self.lock:
+            if self.latest_pose is None:
+                return None, None
+            return self.latest_pose, self.latest_yaw_deg
+
+    def get_heading(self):
+        with self.lock:
+            return self.heading_deg
+
+    def get_relative_alt(self):
+        with self.lock:
+            return self.rel_alt
+
+    def get_gnss(self):
+        with self.lock:
+            return self.gnss_lat, self.gnss_lon, self.gnss_alt
+
+    def is_ready(self):
+        with self.lock:
+            return self.ready
+
+    def is_gnss_ready(self):
+        with self.lock:
+            return self.gnss_ready
+
+
+# ---------------------------------------------------------------------------
+# Ana sınıf
+# ---------------------------------------------------------------------------
+
+class VideoStreamDetector:
+    """Video akışını alır, opsiyonel YOLO ve GNSS geolokasyon yapar."""
+
+    def __init__(
+        self,
+        source,
+        enable_yolo=False,
+        model_path="yolov8n.pt",
+        imgsz=640,
+        confidence=0.25,
+        target_fps=30,
+        class_filter=None,
+        cars_only=False,
+        save_dir="captures",
+        save_interval=0.5,
+        enable_telemetry=True,
+        pose_topic="/mavros/local_position/pose",
+        horizontal_fov=114.6,
+        vertical_fov=98.8,
+        home_lat=0.0,
+        home_lon=0.0,
+        home_alt=50.0,
+        use_mavros_alt=False,
+    ):
+        self.source = source
+        self.enable_yolo = enable_yolo
+        self.model_path = model_path
+        self.imgsz = imgsz
+        self.confidence = confidence
+        self.target_fps = target_fps
+        self.show_fps = True
+
+        self.class_filter = class_filter or []
+        if cars_only:
+            self.class_filter.append("car")
+        self.class_ids_filter = None
+
+        self.save_dir = save_dir
+        self.save_interval = save_interval
+        self.saving = False
+        self.last_save_time = 0.0
+
+        self.enable_telemetry = enable_telemetry and ROS2_AVAILABLE
+        self.pose_topic = pose_topic
+        self.telemetry_reader = None
+
+        self.horizontal_fov = (
+            horizontal_fov if horizontal_fov != 114.6 else DEFAULT_HORIZONTAL_FOV
+        )
+        self.vertical_fov = (
+            vertical_fov if vertical_fov != 98.8 else DEFAULT_VERTICAL_FOV
+        )
+        self.camera_offset_x = CAMERA_CENTER_OFFSET_X
+        self.camera_offset_y = CAMERA_CENTER_OFFSET_Y
+        self.h_angle_correction = HORIZONTAL_ANGLE_CORRECTION
+        self.v_angle_correction = VERTICAL_ANGLE_CORRECTION
+        self.ned_z_offset = NED_Z_OFFSET
+        self.heading_offset = HEADING_OFFSET_DEG
+
+        self.last_detections = []
+        self.last_geo_overlay = []
+        self.last_geo_time = 0.0
+        self.last_frame_shape = None
+        self.use_mavros_alt = use_mavros_alt
+
+        self.home_lat = home_lat
+        self.home_lon = home_lon
+        self.home_alt = home_alt
+
+        # Rota/waypoint takibi
+        self.follow_route = False
+        self.route_thread = None
+        self.route_pub = None
+        self.route_raw_pub = None
+        self.route_rate_hz = ROUTE_RATE_HZ
+        self.route_loiter_s = ROUTE_LOITER_S
+        self.route_reach_thresh_m = ROUTE_REACH_THRESH_M
+        self.route_timeout_s = ROUTE_TIMEOUT_S
+        self.route_visit_alt = ROUTE_VISIT_ALT_M
+        self.set_mode_client = None
+
+        self.cap = None
+        self.use_ros2 = False
+        self.ros2_node = None
+        self.latest_frame = None
+        self.frame_lock = threading.Lock()
+
+        self.model = None
+
+        self.fps_history = deque(maxlen=30)
+        self.last_frame_time = time.time()
+        self.current_fps = 0.0
+        self.frame_count = 0
+        self.running = True
+
+    # ---------------------- Kurulum ----------------------
+
+    def setup(self):
+        print("=== Video Stream Detector ===")
+        print(f"Kaynak: {self.source}")
+        print(f"YOLO: {'AKTİF' if self.enable_yolo else 'KAPALI'}")
+        if self.enable_yolo:
+            print(f"  Model: {self.model_path}")
+            print(f"  Conf: {self.confidence}, imgsz: {self.imgsz}")
+            if self.class_filter:
+                print(f"  Classes: {', '.join(self.class_filter)}")
+        print(f"Hedef FPS: {self.target_fps}")
+        print(f"Kayıt klasörü: {self.save_dir} (s ile aç/kapa)")
+        if self.enable_telemetry:
+            print(
+                f"Telemetry: {self.pose_topic} | "
+                f"FOV(h/v): {self.horizontal_fov}/{self.vertical_fov} deg"
+            )
+
+        os.makedirs(self.save_dir, exist_ok=True)
+        print(f"[INFO] Video kaynağı açılıyor: {self.source}")
+        self.cap = self._open_video_source()
+
+        if self.use_ros2:
+            print("[OK] ROS2 topic modunda çalışılacak.")
+        elif self.cap is None or not self.cap.isOpened():
+            print(f"[ERROR] Video kaynağı açılamadı: {self.source}")
+            print("  Gazebo/stream ayarlarını kontrol et.")
+            return False
+        else:
+            print("[OK] Video kaynağı açıldı.")
+
+        if self.enable_yolo:
+            if not YOLO_AVAILABLE:
+                print("[ERROR] YOLO için 'ultralytics' paketi gerekli (pip install ultralytics).")
+                self.enable_yolo = False
+            else:
+                print(f"[INFO] YOLO modeli yükleniyor: {self.model_path}")
+                try:
+                    self.model = YOLO(self.model_path)
+                    self._resolve_class_ids()
+                    dummy = np.zeros((self.imgsz, self.imgsz, 3), dtype=np.uint8)
+                    self.model(dummy, verbose=False)
+                    print("[OK] YOLO modeli hazır.")
+                except Exception as e:
+                    print(f"[ERROR] YOLO yüklenemedi: {e}")
+                    self.enable_yolo = False
+
+        if self.enable_telemetry:
+            if not ROS2_AVAILABLE:
+                print("[WARN] Telemetry devre dışı (ROS2 yok).")
+                self.enable_telemetry = False
+            elif not self.use_ros2:
+                print("[INFO] Telemetry düğümü kuruluyor...")
+                try:
+                    if not rclpy.ok():
+                        rclpy.init()
+                    self.ros2_node = rclpy.create_node(
+                        "video_stream_detector_telemetry",
+                        allow_undeclared_parameters=True,
+                    )
+                    self.telemetry_reader = TelemetryReader(
+                        self.ros2_node, self.pose_topic
+                    )
+                    self.route_pub = self.ros2_node.create_publisher(
+                        GeoPoseStamped, "/mavros/setpoint_position/global", 10
+                    )
+                    self.route_raw_pub = self.ros2_node.create_publisher(
+                        GlobalPositionTarget, "/mavros/setpoint_raw/global", 10
+                    )
+                    self.telemetry_spin_thread = threading.Thread(
+                        target=self._ros2_spin_thread, daemon=True
+                    )
+                    self.telemetry_spin_thread.start()
+                    print("[INFO] Telemetry hazır.")
+                except Exception as e:
+                    print(f"[ERROR] Telemetry kurulamadı: {e}")
+                    self.enable_telemetry = False
+            else:
+                print(f"[INFO] Telemetry, ROS2 kamera node'u ile aynı node'da.")
+
+        print("\nTuşlar: q=çıkış, y=YOLO, f=FPS, s=kayıt, g=geolokasyon\n")
+        return True
+
+    def _is_ros2_topic(self, source):
+        return source.startswith("/")
+
+    def _open_video_source(self):
+        source = self.source
+
+        if self._is_ros2_topic(source):
+            if not ROS2_AVAILABLE:
+                print("[ERROR] ROS2 topic için ROS2 kurulu olmalı.")
+                return None
+            print(f"[INFO] ROS2 topic modunda: {source}")
+            self.use_ros2 = True
+            return "ros2"
+
+        if source.isdigit():
+            return cv2.VideoCapture(int(source))
+
+        if source.startswith("udp://"):
+            parts = source.replace("udp://", "").split(":")
+            port = int(parts[1]) if len(parts) > 1 else 5600
+
+            gst_pipeline = (
+                f"udpsrc port={port} "
+                f"! application/x-rtp,encoding-name=H264,payload=96 "
+                f"! rtph264depay ! h264parse ! avdec_h264 "
+                f"! videoconvert ! video/x-raw,format=BGR ! appsink drop=1"
+            )
+            print(f"[INFO] GStreamer pipeline: {gst_pipeline}")
+            cap = cv2.VideoCapture(gst_pipeline, cv2.CAP_GSTREAMER)
+
+            if not cap.isOpened():
+                print("[WARN] H264 pipeline başarısız, basit UDP deneniyor...")
+                gst_simple = "udpsrc port={port} ! decodebin ! videoconvert ! appsink"
+                cap = cv2.VideoCapture(gst_simple, cv2.CAP_GSTREAMER)
+            return cap
+
+        if source.startswith("rtsp://"):
+            return cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+
+        return cv2.VideoCapture(source)
+
+    # ---------------------- Frame işleme ----------------------
+
+    def process_frame(self, frame):
+        inference_ms = 0.0
+        detections = []
+
+        if self.enable_yolo and self.model is not None:
+            t0 = time.time()
+            try:
+                results = self.model(
+                    frame,
+                    verbose=False,
+                    imgsz=self.imgsz,
+                    conf=self.confidence,
+                    classes=self.class_ids_filter,
+                )
+                for r in results:
+                    for box in r.boxes:
+                        x1, y1, x2, y2 = map(int, box.xyxy[0])
+                        conf = float(box.conf[0])
+                        cls_id = int(box.cls[0])
+                        if (
+                            self.class_ids_filter is not None
+                            and cls_id not in self.class_ids_filter
+                        ):
+                            continue
+                        detections.append(
+                            {"bbox": (x1, y1, x2, y2), "conf": conf, "cls_id": cls_id}
+                        )
+                        label = f"{self.model.names[cls_id]} {conf:.2f}"
+
+                        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                        (tw, th), _ = cv2.getTextSize(
+                            label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1
+                        )
+                        cv2.rectangle(
+                            frame,
+                            (x1, y1 - th - 4),
+                            (x1 + tw, y1),
+                            (0, 255, 0),
+                            -1,
+                        )
+                        cv2.putText(
+                            frame,
+                            label,
+                            (x1, y1 - 2),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5,
+                            (0, 0, 0),
+                            1,
+                        )
+                inference_ms = (time.time() - t0) * 1000.0
+            except Exception as e:
+                print(f"[ERROR] YOLO hatası: {e}")
+
+        self.last_detections = detections
+        return frame, inference_ms
+
+    def draw_overlay(self, frame, inference_ms):
+        if not self.show_fps:
+            return frame
+
+        info_text = f"FPS: {self.current_fps:.1f}"
+        if self.enable_yolo:
+            info_text += f" | YOLO: {inference_ms:.1f}ms"
+        cv2.putText(
+            frame, info_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2
+        )
+
+        mode_text = "YOLO ON" if self.enable_yolo else "RAW VIDEO"
+        cv2.putText(
+            frame, mode_text, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2
+        )
+
+        cv2.putText(
+            frame,
+            f"Frame: {self.frame_count}",
+            (10, 90),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (200, 200, 200),
+            1,
+        )
+
+        if self.saving:
+            cv2.putText(
+                frame, "REC", (10, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2
+            )
+
+        if self.last_geo_overlay and (time.time() - self.last_geo_time) < 5.0:
+            y0 = 150
+            for line in self.last_geo_overlay:
+                cv2.putText(
+                    frame,
+                    line,
+                    (10, y0),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (255, 200, 0),
+                    2,
+                )
+                y0 += 22
+
+        return frame
+
+    # ---------------------- ROS2 mode ----------------------
+
+    def _ros2_image_callback(self, msg):
+        try:
+            dtype = np.uint8
+            if "16" in msg.encoding:
+                dtype = np.uint16
+
+            img = np.frombuffer(msg.data, dtype=dtype)
+            if len(img) == 0:
+                return
+
+            num_pixels = msg.height * msg.width
+            channels = len(img) // num_pixels
+            if channels == 0:
+                channels = 1
+
+            try:
+                img = img.reshape((msg.height, msg.width, channels))
+            except ValueError:
+                img = img.reshape((msg.height, msg.width))
+                img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+            if channels >= 3 and "rgb" in msg.encoding.lower():
+                img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+            if len(img.shape) == 2:
+                img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+            with self.frame_lock:
+                self.latest_frame = img
+        except Exception as e:
+            print(f"[ERROR] ROS2 decode hatası: {e}")
+
+    def _run_ros2_mode(self):
+        if not rclpy.ok():
+            rclpy.init()
+
+        node = rclpy.create_node(
+            "video_stream_detector", allow_undeclared_parameters=True
+        )
+
+        qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+
+        node.create_subscription(Image, self.source, self._ros2_image_callback, qos)
+
+        if self.enable_telemetry:
+            self.route_pub = node.create_publisher(
+                GeoPoseStamped, "/mavros/setpoint_position/global", 10
+            )
+            self.route_raw_pub = node.create_publisher(
+                GlobalPositionTarget, "/mavros/setpoint_raw/global", 10
+            )
+        if self.enable_telemetry and self.telemetry_reader is None:
+            self.telemetry_reader = TelemetryReader(node, self.pose_topic)
+
+        print(f"[INFO] ROS2 topic'e abone olundu: {self.source}")
+
+        frame_delay = 1.0 / self.target_fps
+        self.ros2_node = node
+        spin_thread = threading.Thread(
+            target=self._ros2_spin_thread, daemon=True
+        )
+        spin_thread.start()
+        time.sleep(0.5)
+
+        try:
+            while self.running and rclpy.ok():
+                loop_start = time.time()
+
+                with self.frame_lock:
+                    if self.latest_frame is None:
+                        time.sleep(0.01)
+                        continue
+                    frame = self.latest_frame.copy()
+                    save_frame = frame.copy()
+                    self.last_frame_shape = frame.shape
+
+                self._update_fps()
+                frame, inference_ms = self.process_frame(frame)
+                self._maybe_save_frame(save_frame)
+                frame = self.draw_overlay(frame, inference_ms)
+
+                cv2.imshow("Video Stream Detector", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    print("[INFO] Çıkış isteği alındı.")
+                    break
+                elif key == ord("y"):
+                    self._toggle_yolo()
+                elif key == ord("f"):
+                    self.show_fps = not self.show_fps
+                elif key == ord("s"):
+                    self._toggle_save()
+                elif key == ord("g"):
+                    self._geolocate_detections()
+
+                elapsed = time.time() - loop_start
+                if elapsed < frame_delay:
+                    time.sleep(frame_delay - elapsed)
+        except KeyboardInterrupt:
+            print("\n[INFO] Keyboard interrupt, kapanıyor...")
+        finally:
+            self.running = False
+            cv2.destroyAllWindows()
+            print("[INFO] Temizlik tamamlandı.")
+        return 0
+
+    def _toggle_yolo(self):
+        if not YOLO_AVAILABLE:
+            print("[WARN] YOLO kullanılamıyor (ultralytics yok).")
+            return
+
+        if not self.enable_yolo and self.model is None:
+            print(f"[INFO] YOLO modeli yükleniyor: {self.model_path}")
+            try:
+                self.model = YOLO(self.model_path)
+                self._resolve_class_ids()
+                dummy = np.zeros((self.imgsz, self.imgsz, 3), dtype=np.uint8)
+                self.model(dummy, verbose=False)
+                print("[OK] YOLO modeli hazır.")
+            except Exception as e:
+                print(f"[ERROR] YOLO yüklenemedi: {e}")
+                return
+
+        self.enable_yolo = not self.enable_yolo
+        print(f"[INFO] YOLO: {'AKTİF' if self.enable_yolo else 'KAPALI'}")
+
+    def _toggle_save(self):
+        self.saving = not self.saving
+        if self.saving:
+            os.makedirs(self.save_dir, exist_ok=True)
+            self.last_save_time = 0.0
+        print(
+            f"[INFO] Kayıt modu: {'AÇIK' if self.saving else 'KAPALI'} -> {self.save_dir}"
+        )
+
+    def _ros2_spin_thread(self):
+        try:
+            rclpy.spin(self.ros2_node)
+        except Exception as e:
+            print(f"[ERROR] ROS2 spin hatası: {e}")
+        finally:
+            if self.ros2_node is not None:
+                try:
+                    self.ros2_node.destroy_node()
+                except Exception:
+                    pass
+
+    def _maybe_save_frame(self, frame):
+        if not self.saving:
+            return
+
+        now = time.time()
+        if now - self.last_save_time < self.save_interval:
+            return
+
+        self.last_save_time = now
+        ts = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+        ms = int((now - int(now)) * 1000)
+        filename = f"{ts}_{ms:03d}.jpg"
+        path = os.path.join(self.save_dir, filename)
+
+        try:
+            cv2.imwrite(path, frame)
+            print(f"[INFO] Frame kaydedildi: {path}")
+        except Exception as e:
+            print(f"[ERROR] Frame kaydedilemedi: {e}")
+
+    def _pixel_to_ground_offset(self, cx, cy, heading_deg, altitude):
+        """Piksel merkezinden yere (North, East) offset metre cinsinden döndür."""
+        h, w = self.last_frame_shape[:2]
+
+        cx_corrected = cx - self.camera_offset_x
+        cy_corrected = cy - self.camera_offset_y
+
+        cx_norm = (cx_corrected - w / 2.0) / (w / 2.0)
+        cy_norm = (cy_corrected - h / 2.0) / (h / 2.0)
+
+        h_angle_rad = math.atan(
+            cx_norm * math.tan(math.radians(self.horizontal_fov / 2.0))
+        )
+        v_angle_rad = math.atan(
+            cy_norm * math.tan(math.radians(self.vertical_fov / 2.0))
+        )
+
+        h_angle_rad *= self.h_angle_correction
+        v_angle_rad *= self.v_angle_correction
+
+        east_cam = altitude * math.tan(h_angle_rad)
+        north_cam = -altitude * math.tan(v_angle_rad)
+
+        heading_corrected = heading_deg + self.heading_offset
+        heading_rad = math.radians(heading_corrected)
+        north = north_cam * math.cos(heading_rad) - east_cam * math.sin(heading_rad)
+        east = north_cam * math.sin(heading_rad) + east_cam * math.cos(heading_rad)
+        return north, east, h_angle_rad, v_angle_rad
+
+    def _geolocate_detections(self):
+        if not self.enable_telemetry or self.telemetry_reader is None:
+            print("[GEO] ❌ Telemetry aktif değil.")
+            return
+
+        pose, _ = self.telemetry_reader.get_pose()
+        heading_deg = self.telemetry_reader.get_heading()
+        if pose is None or heading_deg is None:
+            print("[GEO] ⏳ Telemetry/heading bekleniyor...")
+            return
+
+        if not self.last_detections:
+            print("[GEO] ❌ Henüz nesne tespit edilmedi.")
+            return
+
+        if self.last_frame_shape is None or len(self.last_frame_shape) < 2:
+            print("[GEO] ❌ Frame bilgisi yok.")
+            return
+
+        if not self.telemetry_reader.is_gnss_ready():
+            print("[GEO] ❌ GNSS verisi yok, hesaplanamıyor.")
+            return
+
+        origin_lat, origin_lon, origin_alt = self.telemetry_reader.get_gnss()
+        pose_position = pose.position
+
+        print(
+            f"\n[DEBUG GNSS] Drone GNSS: lat={origin_lat:.6f}, "
+            f"lon={origin_lon:.6f}, alt={origin_alt:.1f}m"
+        )
+        print(
+            f"[DEBUG ENU] Drone Local ENU: "
+            f"N={pose_position.y:.1f}m, E={pose_position.x:.1f}m, D={pose_position.z:.1f}m"
+        )
+
+        rel_alt = self.telemetry_reader.get_relative_alt()
+        if rel_alt is None or rel_alt < 0.1:
+            print("[GEO] ⏳ Relative altitude bekleniyor...")
+            return
+
+        drone_alt = rel_alt
+        alt_source = "Relative Altitude (MAVROS)"
+
+        lines = []
+        cam_info_line = (
+            f"Cam ENU=({pose_position.x:.1f}, {pose_position.y:.1f}, {pose_position.z:.1f})m | "
+            f"Heading={heading_deg:.1f}° (offset={self.heading_offset:.1f}°) | "
+            f"RelAlt={drone_alt:.1f}m ({alt_source}) | "
+            f"CenterBias(px)=({self.camera_offset_x:.1f},{self.camera_offset_y:.1f})"
+        )
+        gnss_info_line = f"Origin GNSS: {origin_lat:.6f}, {origin_lon:.6f}"
+
+        print("\n=== GNSS GEOLOCATİON (TÜM TESPİTLER) ===")
+        print("  " + cam_info_line)
+        print("  " + gnss_info_line)
+        print(
+            f"  [DEBUG] Drone GNSS: lat={origin_lat:.6f}, lon={origin_lon:.6f}, alt={origin_alt:.1f}m | "
+            f"Drone Local ENU: N={pose_position.y:.1f}m, E={pose_position.x:.1f}m, D={pose_position.z:.1f}m"
+        )
+
+        detections_sorted = sorted(
+            self.last_detections, key=lambda d: d["conf"], reverse=True
+        )
+        tour_points = []  # (lat, lon, label, dist_from_origin)
+        for idx, det in enumerate(detections_sorted, 1):
+            x1, y1, x2, y2 = det["bbox"]
+            cx = (x1 + x2) / 2.0
+            cy = (y1 + y2) / 2.0
+            conf = det["conf"]
+
+            north_offset, east_offset, h_ang, v_ang = self._pixel_to_ground_offset(
+                cx, cy, heading_deg, drone_alt
+            )
+
+            target_lat, target_lon, target_alt = ned_to_gnss(
+                origin_lat, origin_lon, origin_alt, north_offset, east_offset, self.ned_z_offset
+            )
+            distance_m, bearing_deg = gnss_distance(
+                origin_lat, origin_lon, target_lat, target_lon
+            )
+
+            label = str(det["cls_id"])
+            if self.model is not None and hasattr(self.model, "names"):
+                names = self.model.names
+                if isinstance(names, dict):
+                    label = names.get(det["cls_id"], label)
+                elif isinstance(names, list) and det["cls_id"] < len(names):
+                    label = names[det["cls_id"]]
+
+            tour_points.append((target_lat, target_lon, label, distance_m))
+
+            line = (
+                f"{idx}. {label} | conf={conf:.0%} | "
+                f"GNSS=({target_lat:.6f}, {target_lon:.6f}) | "
+                f"EN(offset)=({north_offset:.1f}, {east_offset:.1f})m | "
+                f"d={distance_m:.1f}m brg={bearing_deg:.1f}° | "
+                f"px=({int(cx)}, {int(cy)}) ang=H{math.degrees(h_ang):.1f}° "
+                f"V{math.degrees(v_ang):.1f}°"
+            )
+            lines.append(line)
+            print("  " + line)
+
+            if idx == 1:
+                print(
+                    f"  [DEBUG] Piksel offset: ({cx-320:.1f}, {cy-240:.1f}) | "
+                    f"Origin alt={origin_alt:.1f}m, drone_alt={drone_alt:.1f}m, "
+                    f"ned_z_offset={self.ned_z_offset:.1f}m"
+                )
+
+        print("=== GEOLOCATİON SONU ===\n")
+
+        # Rota hesapla (en yakın komşu turlaması)
+        origin = (origin_lat, origin_lon)
+        tour, tour_len = nearest_neighbor_tour(origin, [(p[0], p[1]) for p in tour_points])
+        if tour:
+            print("Rota (origin -> hedefler -> origin):")
+            curr = origin
+            leg_total = 0.0
+            for i, t in enumerate(tour, 1):
+                d, b = gnss_distance(curr[0], curr[1], t[0], t[1])
+                print(f"  {i}. {curr[0]:.6f},{curr[1]:.6f} -> {t[0]:.6f},{t[1]:.6f} | {d:.1f} m, brg {b:.1f}°")
+                leg_total += d
+                curr = t
+            back, bb = gnss_distance(curr[0], curr[1], origin[0], origin[1])
+            leg_total += back
+            print(f"  Geri: {curr[0]:.6f},{curr[1]:.6f} -> {origin[0]:.6f},{origin[1]:.6f} | {back:.1f} m, brg {bb:.1f}°")
+            print(f"Toplam tur mesafesi (NN): {leg_total:.1f} m")
+        else:
+            print("Rota hesaplanamadı (hedef yok)")
+
+        # Rota hesapla (A* TSP)
+        if tour_points:
+            astar_path_idx, astar_len = astar_tour(origin, [(p[0], p[1]) for p in tour_points])
+            if astar_path_idx:
+                print("A* rota (origin -> hedefler -> origin):")
+                curr = origin
+                for i, idx in enumerate(astar_path_idx, 1):
+                    tgt = tour_points[idx - 1]  # shift back (targets start at 1)
+                    d, b = gnss_distance(curr[0], curr[1], tgt[0], tgt[1])
+                    print(f"  {i}. {curr[0]:.6f},{curr[1]:.6f} -> {tgt[0]:.6f},{tgt[1]:.6f} | {d:.1f} m, brg {b:.1f}°")
+                    curr = (tgt[0], tgt[1])
+                back, bb = gnss_distance(curr[0], curr[1], origin[0], origin[1])
+                print(f"  Geri: {curr[0]:.6f},{curr[1]:.6f} -> {origin[0]:.6f},{origin[1]:.6f} | {back:.1f} m, brg {bb:.1f}°")
+                print(f"Toplam tur mesafesi (A*): {astar_len:.1f} m")
+            else:
+                print("A* rota hesaplanamadı")
+
+        overlay_lines = [cam_info_line]
+        overlay_lines.extend(lines[:2])
+        self.last_geo_overlay = overlay_lines
+        self.last_geo_time = time.time()
+
+        # Otomatik rota yayını (A* turu üzerinden)
+        if tour_points and tour:
+            origin_alt = drone_alt
+            waypoints_geo = [(origin_lat, origin_lon)] + tour + [(origin_lat, origin_lon)]
+            waypoint_alts = [origin_alt] + [self.route_visit_alt] * len(tour) + [origin_alt]
+            self._start_route_follow(waypoints_geo, waypoint_alts)
+
+    # ---------------------- Ana loop ----------------------
+
+    def _update_fps(self):
+        self.frame_count += 1
+        now = time.time()
+        dt = now - self.last_frame_time
+        if dt > 0:
+            self.fps_history.append(1.0 / dt)
+            self.current_fps = sum(self.fps_history) / len(self.fps_history)
+        self.last_frame_time = now
+
+    # ---------------------- Rota yayınlama ----------------------
+
+    def _set_mode_for_route(self):
+        if not ROS2_AVAILABLE or self.ros2_node is None:
+            return False
+
+        try:
+            if self.set_mode_client is None:
+                self.set_mode_client = self.ros2_node.create_client(
+                    SetMode, "/mavros/set_mode"
+                )
+
+            if not self.set_mode_client.wait_for_service(timeout_sec=1.0):
+                print("[ROUTE] set_mode servisi hazır değil.")
+                return False
+
+            for mode in ("GUIDED", "OFFBOARD"):
+                req = SetMode.Request()
+                req.custom_mode = mode
+                future = self.set_mode_client.call_async(req)
+
+                start = time.time()
+                while future.result() is None and (time.time() - start) < 2.0:
+                    time.sleep(0.05)
+
+                result = future.result()
+                if result and getattr(result, "mode_sent", False):
+                    print(f"[ROUTE] Uçuş modu ayarlandı: {mode}")
+                    return True
+
+            print("[ROUTE] Uçuş modu GUIDED/OFFBOARD ayarlanamadı.")
+        except Exception as e:
+            print(f"[ROUTE] set_mode hatası: {e}")
+        return False
+
+    def _start_route_follow(self, waypoints, waypoint_alts):
+        """A* rotasını GeoPose setpoint olarak sırayla yayınlar (thread).
+        waypoints: [(lat, lon)...], waypoint_alts: aynı uzunlukta yükseklik listesi
+        """
+        if self.route_thread and self.route_thread.is_alive():
+            print("[ROUTE] Zaten aktif rota yayını var, yenisi başlatılmadı.")
+            return
+
+        if not ROS2_AVAILABLE or (self.route_pub is None and self.route_raw_pub is None):
+            print("[ROUTE] ROS2 veya publisher yok, rota yayımlanamadı.")
+            return
+
+        self.follow_route = True
+
+        def _worker():
+            rate = 1.0 / self.route_rate_hz
+            try:
+                self._set_mode_for_route()
+                for i, (lat, lon) in enumerate(waypoints):
+                    alt = waypoint_alts[i] if i < len(waypoint_alts) else waypoint_alts[-1]
+                    geo_msg = GeoPoseStamped() if self.route_pub else None
+                    raw_msg = GlobalPositionTarget() if self.route_raw_pub else None
+
+                    if geo_msg is not None:
+                        geo_msg.header.stamp = self.ros2_node.get_clock().now().to_msg()
+                        geo_msg.pose.position.latitude = lat
+                        geo_msg.pose.position.longitude = lon
+                        geo_msg.pose.position.altitude = alt
+
+                    if raw_msg is not None:
+                        raw_msg.header.stamp = self.ros2_node.get_clock().now().to_msg()
+                        raw_msg.coordinate_frame = (
+                            GlobalPositionTarget.FRAME_GLOBAL_REL_ALT
+                        )
+                        raw_msg.type_mask = (
+                            GlobalPositionTarget.IGNORE_VX
+                            | GlobalPositionTarget.IGNORE_VY
+                            | GlobalPositionTarget.IGNORE_VZ
+                            | GlobalPositionTarget.IGNORE_AFX
+                            | GlobalPositionTarget.IGNORE_AFY
+                            | GlobalPositionTarget.IGNORE_AFZ
+                            | GlobalPositionTarget.IGNORE_YAW
+                            | GlobalPositionTarget.IGNORE_YAW_RATE
+                        )
+                        raw_msg.latitude = lat
+                        raw_msg.longitude = lon
+                        raw_msg.altitude = alt
+
+                    print(
+                        f"[ROUTE] WP {i+1}/{len(waypoints)} -> lat={lat:.6f}, lon={lon:.6f}, alt={alt:.1f}"
+                    )
+
+                    start_t = time.time()
+                    reached = False
+                    while self.follow_route:
+                        stamp = self.ros2_node.get_clock().now().to_msg()
+
+                        if raw_msg is not None:
+                            raw_msg.header.stamp = stamp
+                            raw_msg.altitude = alt
+                            self.route_raw_pub.publish(raw_msg)
+                        if geo_msg is not None:
+                            geo_msg.header.stamp = stamp
+                            geo_msg.pose.position.altitude = alt
+                            self.route_pub.publish(geo_msg)
+
+                        if self.telemetry_reader and self.telemetry_reader.is_gnss_ready():
+                            cur_lat, cur_lon, _ = self.telemetry_reader.get_gnss()
+                            dist, _ = gnss_distance(cur_lat, cur_lon, lat, lon)
+                            if dist <= self.route_reach_thresh_m:
+                                print(
+                                    f"[ROUTE] WP {i+1} ulaşıldı (d={dist:.1f} m <= {self.route_reach_thresh_m} m)"
+                                )
+                                reached = True
+                                break
+
+                        if (time.time() - start_t) > self.route_timeout_s:
+                            print(
+                                f"[ROUTE] WP {i+1} zaman aşımı ({self.route_timeout_s}s), sonraki WPe geçiliyor"
+                            )
+                            break
+
+                        time.sleep(rate)
+
+                    if not self.follow_route:
+                        print("[ROUTE] İptal edildi.")
+                        return
+
+                    # kısa loiter at the reached waypoint
+                    loiter_steps = int(self.route_loiter_s * self.route_rate_hz)
+                    for _ in range(max(1, loiter_steps)):
+                        stamp = self.ros2_node.get_clock().now().to_msg()
+                        if raw_msg is not None:
+                            raw_msg.header.stamp = stamp
+                            raw_msg.altitude = alt
+                            self.route_raw_pub.publish(raw_msg)
+                        if geo_msg is not None:
+                            geo_msg.header.stamp = stamp
+                            geo_msg.pose.position.altitude = alt
+                            self.route_pub.publish(geo_msg)
+                        time.sleep(rate)
+
+                print("[ROUTE] Rota yayını tamamlandı.")
+            except Exception as e:
+                print(f"[ROUTE] Hata: {e}")
+
+        self.route_thread = threading.Thread(target=_worker, daemon=True)
+        self.route_thread.start()
+
+    def run(self):
+        if not self.setup():
+            return 1
+
+        if self.use_ros2:
+            return self._run_ros2_mode()
+
+        frame_delay = 1.0 / self.target_fps
+
+        try:
+            while self.running:
+                loop_start = time.time()
+                ret, frame = self.cap.read()
+                if not ret:
+                    print("[WARN] Frame okunamadı, yeniden deneniyor...")
+                    time.sleep(0.1)
+                    continue
+
+                save_frame = frame.copy()
+                self.last_frame_shape = frame.shape
+
+                self._update_fps()
+                frame, inference_ms = self.process_frame(frame)
+                self._maybe_save_frame(save_frame)
+                frame = self.draw_overlay(frame, inference_ms)
+
+                cv2.imshow("Video Stream Detector", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    print("[INFO] Çıkış isteği alındı.")
+                    break
+                elif key == ord("y"):
+                    self._toggle_yolo()
+                elif key == ord("f"):
+                    self.show_fps = not self.show_fps
+                elif key == ord("s"):
+                    self._toggle_save()
+                elif key == ord("g"):
+                    self._geolocate_detections()
+
+                elapsed = time.time() - loop_start
+                if elapsed < frame_delay:
+                    time.sleep(frame_delay - elapsed)
+        except KeyboardInterrupt:
+            print("\n[INFO] Keyboard interrupt, kapanıyor...")
+        finally:
+            self.cleanup()
+        return 0
+
+    def cleanup(self):
+        if self.cap is not None:
+            self.cap.release()
+        cv2.destroyAllWindows()
+        if self.enable_telemetry and self.ros2_node is not None and not self.use_ros2:
+            try:
+                self.ros2_node.destroy_node()
+            except Exception:
+                pass
+            if ROS2_AVAILABLE and rclpy.ok():
+                try:
+                    rclpy.shutdown()
+                except Exception:
+                    pass
+        print("[INFO] Temizlik tamamlandı.")
+
+    def _resolve_class_ids(self):
+        if not self.class_filter:
+            self.class_ids_filter = None
+            return
+
+        names = self.model.names if self.model is not None else {}
+        if isinstance(names, list):
+            names = {i: n for i, n in enumerate(names)}
+
+        resolved = []
+        for cls in self.class_filter:
+            cls = cls.strip()
+            if not cls:
+                continue
+            if cls.isdigit():
+                resolved.append(int(cls))
+                continue
+            match = [i for i, n in names.items() if str(n).lower() == cls.lower()]
+            if match:
+                resolved.extend(match)
+            else:
+                print(f"[WARN] Sınıf bulunamadı, atlanıyor: {cls}")
+
+        self.class_ids_filter = resolved if resolved else None
+
+
+# ---------------------------------------------------------------------------
+# Argümanlar / main
+# ---------------------------------------------------------------------------
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Gazebo Video Stream Detector",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--enable-yolo", action="store_true", help="YOLO nesne tanıma aktif"
+    )
+    parser.add_argument(
+        "--source",
+        type=str,
+        default="/gimbal/camera/image",
+        help="Video kaynağı (ROS2 topic / dosya / webcam)",
+    )
+    parser.add_argument(
+        "--model", type=str, default="yolov8n.pt", help="YOLO model dosyası"
+    )
+    parser.add_argument(
+        "--fps", type=int, default=30, help="Hedef FPS (varsayılan: 30)"
+    )
+    parser.add_argument(
+        "--imgsz", type=int, default=640, help="YOLO input boyutu (varsayılan: 640)"
+    )
+    parser.add_argument(
+        "--conf",
+        type=float,
+        default=0.25,
+        help="YOLO confidence threshold (varsayılan: 0.25)",
+    )
+    parser.add_argument(
+        "--classes",
+        type=str,
+        default="",
+        help="Virgül ile ayrılmış sınıf isimleri/ID'leri (car,truck veya 2,7)",
+    )
+    parser.add_argument(
+        "--cars-only",
+        action="store_true",
+        help="Yalnızca COCO 'car' sınıfını tespit et",
+    )
+    parser.add_argument(
+        "--save-dir",
+        type=str,
+        default="captures",
+        help="Kayıt klasörü (varsayılan: captures)",
+    )
+    parser.add_argument(
+        "--save-interval",
+        type=float,
+        default=0.5,
+        help="Kayıtlar arası süre sn (varsayılan: 0.5)",
+    )
+    parser.add_argument(
+        "--enable-telemetry",
+        action="store_true",
+        default=True,
+        help="MAVROS pose telemetry ile geolokasyon",
+    )
+    parser.add_argument(
+        "--no-telemetry",
+        dest="enable_telemetry",
+        action="store_false",
+        help="Telemetry'i kapat",
+    )
+    parser.add_argument(
+        "--pose-topic",
+        type=str,
+        default="/mavros/local_position/pose",
+        help="Pose topic",
+    )
+    parser.add_argument(
+        "--hfov", type=float, default=114.6, help="Kamera yatay FOV (deg)"
+    )
+    parser.add_argument(
+        "--vfov", type=float, default=98.8, help="Kamera dikey FOV (deg)"
+    )
+    parser.add_argument(
+        "--home-lat",
+        type=float,
+        default=0.0,
+        help="Home latitude (deg)",
+    )
+    parser.add_argument(
+        "--home-lon",
+        type=float,
+        default=0.0,
+        help="Home longitude (deg)",
+    )
+    parser.add_argument(
+        "--home-alt",
+        type=float,
+        default=None,
+        help="Home altitude (m, default: 50m)",
+    )
+    parser.add_argument(
+        "--use-mavros-alt",
+        action="store_true",
+        default=False,
+        help="İrtifada MAVROS GNSS altitude kullan",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    detector = VideoStreamDetector(
+        source=args.source,
+        enable_yolo=args.enable_yolo,
+        model_path=args.model,
+        imgsz=args.imgsz,
+        confidence=args.conf,
+        target_fps=args.fps,
+        class_filter=[c.strip() for c in args.classes.split(",") if c.strip()],
+        cars_only=args.cars_only,
+        save_dir=args.save_dir,
+        save_interval=args.save_interval,
+        enable_telemetry=args.enable_telemetry,
+        pose_topic=args.pose_topic,
+        horizontal_fov=args.hfov,
+        vertical_fov=args.vfov,
+        home_lat=args.home_lat,
+        home_lon=args.home_lon,
+        home_alt=args.home_alt,
+        use_mavros_alt=args.use_mavros_alt,
+    )
+    return detector.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

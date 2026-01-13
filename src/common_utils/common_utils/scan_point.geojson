@@ -1,0 +1,51 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "rectangle"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              32.8597,
+              39.9334
+            ],
+            [
+              32.885466822390995,
+              39.9334
+            ],
+            [
+              32.885466822390995,
+              39.94602294875893
+            ],
+            [
+              32.8597,
+              39.94602294875893
+            ],
+            [
+              32.8597,
+              39.9334
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "scan_point"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          32.8725834111955,
+          39.939711474379465
+        ]
+      }
+    }
+  ]
+}

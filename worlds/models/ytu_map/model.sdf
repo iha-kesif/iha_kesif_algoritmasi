@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="ytu_map">
+    <static>true</static>
+    
+    <link name="terrain_link">
+      <pose>0 0 0 1.5708 0 0</pose>
+      
+      <!-- Visual mesh with texture -->
+      <visual name="terrain_visual">
+        <cast_shadows>false</cast_shadows>
+        <geometry>
+          <mesh>
+            <uri>model://ytu_map/meshes/ytu_2.obj</uri>
+            <scale>1 1 1</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0.1 0.1 0.1 1</specular>
+          <emissive>0 0 0 1</emissive>
+          <pbr>
+            <metal>
+              <albedo_map>model://ytu_map/meshes/EXPORT_GOOGLE_SAT_WM.png</albedo_map>
+              <roughness>0.5</roughness>
+              <metalness>0.0</metalness>
+            </metal>
+          </pbr>
+        </material>
+        <transparency>0</transparency>
+      </visual>
+      
+      <!-- Collision mesh (simplified) -->
+      <collision name="terrain_collision">
+        <geometry>
+          <mesh>
+            <uri>model://ytu_map/meshes/ytu_2.obj</uri>
+            <scale>1 1 1</scale>
+          </mesh>
+        </geometry>
+        <surface>
+          <friction>
+            <ode>
+              <mu>1</mu>
+              <mu2>1</mu2>
+            </ode>
+          </friction>
+        </surface>
+      </collision>
+      
+    </link>
+  </model>
+</sdf>

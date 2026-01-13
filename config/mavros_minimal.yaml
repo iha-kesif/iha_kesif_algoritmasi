@@ -1,0 +1,71 @@
+# Stable MAVROS2 Configuration for ROS2 Jazzy + ArduPilot SITL
+# Minimal plugin set to prevent crashes
+# Tested working configuration
+
+/**:
+    ros__parameters:
+        # === CONNECTION SETTINGS ===
+        # UDP: MAVROS listens on port 14550 for ArduPilot SITL
+        # ArduPilot sends to 127.0.0.1:14550 via --out parameter
+        fcu_url: "udp://:14555@"
+        gcs_url: ""
+        tgt_system: 1
+        tgt_component: 1
+        fcu_protocol: "v2.0"
+
+        # === SYSTEM SETTINGS ===
+        system:
+            min_voltage: 10.0
+            disable_diag: false
+
+        # === TIME SYNC (DISABLED FOR SITL) ===
+        # Prevents RTT warnings in simulation
+        time:
+            time_ref_source: "fcu"
+            timesync_mode: "NONE"
+
+        # === PLUGIN ALLOWLIST (MINIMAL SET) ===
+        # Only load essential plugins to prevent conflicts/crashes
+        plugin_allowlist:
+            - "sys_status"
+            - "sys_time"
+            - "command"
+            - "imu"
+            - "local_position"
+            - "global_position"
+            - "setpoint_attitude"
+            - "setpoint_raw"
+
+        # === PLUGIN CONFIGURATIONS ===
+
+        # IMU Plugin
+        imu:
+            frame_id: "base_link"
+            angular_velocity_stdev: 0.0003490659 # 0.02 degrees
+            linear_acceleration_stdev: 0.0003 # 0.003 m/s²
+            orientation_stdev: 1.0
+            magnetic_stdev: 0.0
+
+        # Local Position Plugin
+        local_position:
+            frame_id: "map"
+            tf:
+                send: true
+                frame_id: "map"
+                child_frame_id: "base_link"
+
+        # Global Position Plugin
+        global_position:
+            frame_id: "map"
+            child_frame_id: "base_link"
+            rot_covariance: 99999.0
+            use_relative_alt: true
+            tf:
+                send: true
+                frame_id: "map"
+                child_frame_id: "base_link"
+                global_frame_id: "earth"
+
+        # Setpoint Raw Plugin
+        setpoint_raw:
+            thrust_scaling: 1.0

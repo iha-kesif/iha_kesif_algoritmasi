@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="tr">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>UAV Keşif Haritası</title>
+        <link
+            rel="stylesheet"
+            href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        />
+        <link
+            rel="stylesheet"
+            href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css"
+        />
+        <link rel="stylesheet" href="/assets/style.css" />
+    </head>
+    <body>
+        <div class="header">
+            <h1>UAV Keşif Haritası</h1>
+            <div class="control-panel">
+                <button id="takeoffBtn" class="btn btn-success">
+                    🚀 Kalkış
+                </button>
+                <button id="gotoBtn" class="btn btn-info">🎯 Hedefe Git</button>
+                <button id="guidedBtn" class="btn btn-success">
+                    📍 GUIDED
+                </button>
+                <button id="rtlBtn" class="btn btn-warning">🏠 RTL</button>
+                <button id="landBtn" class="btn btn-danger">⬇️ İNİŞ</button>
+                <button id="speedBtn" class="btn btn-boost">⚡ Hız+</button>
+                <button id="altBtn" class="btn btn-alt">⛰️ İrtifa</button>
+                <button id="cameraBtn" class="btn btn-primary">
+                    📷 Kamera
+                </button>
+                <button id="yoloBtn" class="btn btn-info">🤖 YOLO</button>
+                <button id="ocrBtn" class="btn btn-info">🔤 OCR</button>
+                <button id="yawEstBtn" class="btn btn-info">
+                    🧭 Yaw Tahmini
+                </button>
+                <button id="travelCarsBtn" class="btn btn-success">
+                    🚗 Arabalara Git
+                </button>
+                <button id="recordBtn" class="btn btn-danger">⏹️ Kayıt</button>
+                <button id="clearMissionBtn" class="btn btn-secondary">
+                    🗑️ Temizle
+                </button>
+                <button id="cancelMissionBtn" class="btn btn-warning">
+                    🛑 Görevi İptal
+                </button>
+                <div class="status-indicator">
+                    <span id="uavStatus">Durum: Bağlantı Bekleniyor</span>
+                    <span id="uavMode">Mod: -</span>
+                    <span id="cameraStatus">Kamera: Kapalı</span>
+                </div>
+            </div>
+        </div>
+        <div id="map"></div>
+        <div class="info-panel">
+            <h3>Görev Bilgileri</h3>
+            <div id="missionInfo">
+                <p>
+                    Görev alanı işaretlemek için haritada çizim araçlarını
+                    kullanın.
+                </p>
+                <p id="missionArea">Alan: -</p>
+                <p id="liveArea" class="live-area">Canlı Alan: -</p>
+                <p id="missionCoords">Koordinatlar: -</p>
+            </div>
+            <div id="targetPlateInfo" class="target-plate-panel">
+                <h4>🔍 Hedef Plaka</h4>
+                <p id="targetPlateDisplay">Hedef plaka seçilmedi</p>
+                <button
+                    id="clearTargetPlateBtn"
+                    class="btn btn-small btn-secondary"
+                    style="display: none"
+                >
+                    🗑️ Temizle
+                </button>
+            </div>
+            <div id="droneInfo">
+                <h4>🚁 Drone Durumu</h4>
+                <div class="drone-status-panel">
+                    <div class="status-row">
+                        <span class="label">Konum:</span>
+                        <span id="dronePosition" class="value"
+                            >Bekleniyor...</span
+                        >
+                    </div>
+                    <div class="status-row">
+                        <span class="label">Yerden Yükseklik:</span>
+                        <span id="droneRelAlt" class="value">-</span>
+                    </div>
+                    <div class="status-row">
+                        <span class="label">GPS Yükseklik:</span>
+                        <span id="droneAltitude" class="value">-</span>
+                    </div>
+                    <div class="status-row">
+                        <span class="label">Yatay Hız:</span>
+                        <span id="droneSpeed" class="value">-</span>
+                    </div>
+                    <div class="status-row">
+                        <span class="label">Dikey Hız:</span>
+                        <span id="droneVSpeed" class="value">-</span>
+                    </div>
+                    <div class="status-row">
+                        <span class="label">Bağlantı:</span>
+                        <span id="droneConnection" class="value"
+                            >❌ Bağlantı Yok</span
+                        >
+                    </div>
+                    <div class="status-row">
+                        <span class="label">Arm:</span>
+                        <span id="droneArmed" class="value">❌ Disarmed</span>
+                    </div>
+                </div>
+            </div>
+            <div id="targetInfo">
+                <h4>📍 Hedef Nokta</h4>
+                <p>Hedef seçilmedi</p>
+            </div>
+            <div id="detectionInfo">
+                <h4>🎯 Tespitler</h4>
+                <p id="detectionCount">Tespit edilen nesne: 0</p>
+            </div>
+            <div id="gimbalControl">
+                <h4>🎥 Gimbal Kontrol</h4>
+                <div class="gimbal-grid">
+                    <div class="gimbal-row">
+                        <button id="gimbalUp" class="btn btn-ghost gimbal-btn">
+                            ⬆️
+                        </button>
+                    </div>
+                    <div class="gimbal-row gimbal-center-row">
+                        <button
+                            id="gimbalRight"
+                            class="btn btn-ghost gimbal-btn"
+                        >
+                            ⬅️
+                        </button>
+                        <button
+                            id="gimbalCenter"
+                            class="btn btn-ghost gimbal-btn"
+                        >
+                            ⏺️
+                        </button>
+                        <button
+                            id="gimbalLeft"
+                            class="btn btn-ghost gimbal-btn"
+                        >
+                            ➡️
+                        </button>
+                    </div>
+                    <div class="gimbal-row">
+                        <button
+                            id="gimbalDown"
+                            class="btn btn-ghost gimbal-btn"
+                        >
+                            ⬇️
+                        </button>
+                    </div>
+                </div>
+                <div class="gimbal-presets">
+                    <button id="gimbalLookDown" class="btn btn-small">
+                        📷 Aşağı Bak
+                    </button>
+                    <button id="gimbalLookForward" class="btn btn-small">
+                        📷 İleri Bak
+                    </button>
+                </div>
+                <p id="gimbalStatus">Pitch: 0°, Yaw: 0°</p>
+            </div>
+            <div id="yawControl">
+                <h4>↻ Gövde Yaw</h4>
+                <div class="yaw-buttons">
+                    <button id="yawLeft" class="btn btn-small">⟲ -15°</button>
+                    <button id="yawRight" class="btn btn-small">⟳ +15°</button>
+                    <button id="yawSet" class="btn btn-small">
+                        🎛️ Başlık Ayarla
+                    </button>
+                </div>
+            </div>
+            <div id="nudgeControl">
+                <h4>🎮 Manuel Manevra</h4>
+                <div class="nudge-step">
+                    <label for="nudgeStep">Adım (m):</label>
+                    <input
+                        id="nudgeStep"
+                        type="number"
+                        min="0.2"
+                        max="20"
+                        step="0.1"
+                        value="1"
+                    />
+                </div>
+                <div class="nudge-grid">
+                    <button id="nudgeUp" class="btn btn-ghost nudge-btn">
+                        ⬆️ İleri
+                    </button>
+                </div>
+                <div class="nudge-grid nudge-middle">
+                    <button id="nudgeLeft" class="btn btn-ghost nudge-btn">
+                        ⬅️ Sol
+                    </button>
+                    <button id="nudgeDown" class="btn btn-ghost nudge-btn">
+                        ⬇️ Geri
+                    </button>
+                    <button id="nudgeRight" class="btn btn-ghost nudge-btn">
+                        ➡️ Sağ
+                    </button>
+                </div>
+                <div class="nudge-vert">
+                    <button id="nudgeRise" class="btn btn-small">
+                        🔼 Yukarı
+                    </button>
+                    <button id="nudgeLower" class="btn btn-small">
+                        🔽 Aşağı
+                    </button>
+                </div>
+            </div>
+        </div>
+        <!-- Target Plate Modal -->
+        <div id="plateModal" class="modal-overlay" style="display: none">
+            <div class="modal-content">
+                <h3>🚗 Görev Alanı Seçildi</h3>
+                <p id="modalAreaInfo">Alan: -</p>
+                <div class="modal-input-group">
+                    <label for="targetPlateInput"
+                        >Hedef Plaka (opsiyonel):</label
+                    >
+                    <input
+                        type="text"
+                        id="targetPlateInput"
+                        placeholder="34ABC1234"
+                        maxlength="12"
+                    />
+                    <small>Türk plaka formatı: 34ABC1234</small>
+                </div>
+                <div class="modal-input-group">
+                    <label for="missionAltInput">Tarama İrtifası (m):</label>
+                    <input
+                        type="number"
+                        id="missionAltInput"
+                        value="50"
+                        min="5"
+                        max="200"
+                        step="5"
+                    />
+                </div>
+                <div class="modal-buttons">
+                    <button id="modalConfirmBtn" class="btn btn-success">
+                        ✅ Görevi Başlat
+                    </button>
+                    <button id="modalCancelBtn" class="btn btn-secondary">
+                        ❌ İptal
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+        <script src="https://unpkg.com/leaflet-geometryutil@0.10.3/src/leaflet.geometryutil.js"></script>
+        <script src="/assets/main.js"></script>
+    </body>
+</html>

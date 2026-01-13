@@ -1,0 +1,60 @@
+# ArduPilot Fixed-Wing SITL Parameters
+# Vehicle: Fixed-Wing (Plane)
+
+# Flight modes
+# 0: MANUAL
+# 5: FBWA (Fly By Wire A)
+# 6: FBWB (Fly By Wire B)
+# 10: AUTO
+# 11: RTL (Return to Launch)
+# 12: LOITER
+# 15: GUIDED
+# 17: QSTABILIZE (QuadPlane)
+
+# Servo functions for fixed-wing (standard ArduPlane mapping)
+# Matches the Gazebo plugin channel configuration in fixed_wing_uav.sdf
+SERVO1_FUNCTION: 4    # Left Aileron (channel 0)
+SERVO2_FUNCTION: 4    # Right Aileron (channel 1) - reversed in hardware/SDF
+SERVO3_FUNCTION: 19   # Elevator (channel 2)
+SERVO4_FUNCTION: 21   # Rudder (channel 3)
+SERVO5_FUNCTION: 70   # Throttle (channel 4)
+
+# Servo reversals (if needed - adjust based on actual model behavior)
+SERVO2_REVERSED: 1    # Right aileron typically reversed
+
+# Airspeed sensor
+ARSPD_TYPE: 2         # Enabled
+ARSPD_USE: 1          # Use airspeed sensor
+ARSPD_RATIO: 2.0      # Airspeed ratio
+
+# Cruise settings
+CRUISE_SPEED: 15      # Cruise speed in m/s
+TRIM_ARSPD_CM: 1500   # Target airspeed in cm/s (15 m/s)
+ARSPD_FBW_MIN: 10     # Minimum airspeed in m/s
+ARSPD_FBW_MAX: 25     # Maximum airspeed in m/s
+
+# Takeoff/Landing
+TKOFF_THR_MAX: 100    # Max throttle during takeoff
+TKOFF_TDRAG_ELEV: 0   # Elevator in auto takeoff
+TECS_PITCH_MAX: 15    # Max pitch angle during climb
+TECS_LAND_ARSPD: 12   # Landing approach speed
+
+# Navigation
+WP_RADIUS: 60         # Waypoint radius in meters
+WP_LOITER_RAD: 80     # Loiter radius in meters
+NAV_CONTROLLER: 1     # L1 controller
+
+# Auto modes
+AUTO_FBW_STEER: 2     # Auto FBW steering mode
+
+# Geofence
+FENCE_ENABLE: 0       # Initially disabled
+FENCE_TYPE: 7         # All fence types
+FENCE_ALT_MAX: 150    # Max altitude 150m
+FENCE_RADIUS: 1000    # Max radius 1000m
+
+# Battery failsafe
+FS_BATT_ENABLE: 0     # Disabled for simulation
+
+# GPS
+GPS_TYPE: 1           # AUTO

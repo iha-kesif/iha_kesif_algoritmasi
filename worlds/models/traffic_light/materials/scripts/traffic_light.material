@@ -1,0 +1,276 @@
+// Traffic Light Materials - Ogre Script
+
+// Poll (Pole)
+material mat0
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Poll_BaseColor_sRGB-Poll_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Poll_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Traffic Body
+material mat1
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Traffic Body_BaseColor_sRGB-Traffic Body_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Traffic Body_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Red Light (with emission)
+material mat2
+{
+  technique
+  {
+    pass
+    {
+      ambient 0.8 0.01 0.0 1.0
+      diffuse 0.8 0.01 0.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      emissive 1.0 0.0 0.0 1.0
+      
+      texture_unit
+      {
+        texture Red Light_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Red Light_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Orange Light
+material mat3
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Orange Light_BaseColor_sRGB-Orange Light_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Orange Light_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Green Light
+material mat4
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Green Light_BaseColor_sRGB-Green Light_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Green Light_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Base
+material mat5
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Base_BaseColor_sRGB-Base_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Base_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Screen Body
+material mat6
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Screen Body_BaseColor_sRGB-Screen Body_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Screen Body_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Screen
+material mat7
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Screen_BaseColor_sRGB-Screen_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Screen_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Light Cover
+material mat8
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Light Cover_BaseColor_sRGB-Light Cover_Alpha_Raw.png
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Light Cover_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Screws
+material mat9
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 1.0 1.0 1.0 1.0
+      specular 0.5 0.5 0.5 1.0
+      
+      texture_unit
+      {
+        texture Screws_BaseColor_sRGB.jpg
+        filtering trilinear
+      }
+      
+      texture_unit
+      {
+        texture Screws_Normal_Raw.jpg
+        colour_op_ex add
+      }
+    }
+  }
+}
+
+// Generic material
+material mat10
+{
+  technique
+  {
+    pass
+    {
+      ambient 1.0 1.0 1.0 1.0
+      diffuse 0.85 0.85 0.85 1.0
+      specular 0.0 0.0 0.0 1.0
+    }
+  }
+}

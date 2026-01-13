@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="tr">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>UAV Keşif Haritası</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+        <link
+            href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+            rel="stylesheet"
+        />
+        <link
+            rel="stylesheet"
+            href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        />
+        <link
+            rel="stylesheet"
+            href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css"
+        />
+        <link rel="stylesheet" href="/assets/style.css" />
+    </head>
+    <body>
+        <!-- HEADER -->
+        <header class="header">
+            <div class="logo">
+                <div class="logo-icon">🚁</div>
+                <span class="logo-text">UAV Keşif</span>
+            </div>
+
+            <div class="control-buttons">
+                <button id="takeoffBtn" class="btn btn-takeoff">
+                    🚀 Kalkış
+                </button>
+                <button id="gotoBtn" class="btn btn-navigate">
+                    🎯 Hedefe Git
+                </button>
+                <button id="cancelMissionBtn" class="btn btn-cancel">
+                    🛑 Görevi İptal
+                </button>
+            </div>
+
+            <div class="status-indicator">
+                <div class="status-dot" id="connectionDot"></div>
+                <span class="status-text" id="connectionStatus"
+                    >Bağlantı Bekleniyor</span
+                >
+            </div>
+        </header>
+
+        <!-- ANA İÇERİK -->
+        <div class="main-content">
+            <!-- HARİTA -->
+            <div class="map-container">
+                <div id="map"></div>
+            </div>
+
+            <!-- SAĞ PANEL -->
+            <aside class="right-panel">
+                <!-- GÖREV BİLGİLERİ -->
+                <div class="card">
+                    <div class="card-header">
+                        <span>📋 Görev Bilgileri</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="mission-info">
+                            <div class="info-row">
+                                <span class="info-label">Alan Boyutu</span>
+                                <span class="info-value" id="missionArea"
+                                    >-</span
+                                >
+                            </div>
+                            <div class="info-row">
+                                <span class="info-label">Canlı Alan</span>
+                                <span class="info-value" id="liveArea">-</span>
+                            </div>
+                            <div class="info-row">
+                                <span class="info-label">Waypoint</span>
+                                <span class="info-value" id="waypointCount"
+                                    >-</span
+                                >
+                            </div>
+                            <div class="info-row">
+                                <span class="info-label">Durum</span>
+                                <span class="info-value" id="missionStatus"
+                                    >Beklemede</span
+                                >
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- HEDEF PLAKA -->
+                <div class="card">
+                    <div class="card-header">
+                        <span>🔍 Hedef Plaka</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="target-plate-display">
+                            <div class="plate-label">Aranan Plaka</div>
+                            <div
+                                class="plate-value not-set"
+                                id="targetPlateDisplay"
+                            >
+                                Seçilmedi
+                            </div>
+                        </div>
+                        <button
+                            id="clearTargetPlateBtn"
+                            class="btn btn-secondary"
+                            style="width: 100%; margin-top: 12px; display: none"
+                        >
+                            🗑️ Temizle
+                        </button>
+                    </div>
+                </div>
+
+                <!-- TELEMETRİ -->
+                <div class="card">
+                    <div class="card-header">
+                        <span>🚁 Telemetri</span>
+                    </div>
+                    <div class="card-body">
+                        <!-- Konum ayrı satırda -->
+                        <div class="telemetry-location">
+                            <span class="telemetry-icon">📍</span>
+                            <span class="telemetry-value" id="dronePosition">-</span>
+                        </div>
+                        
+                        <div class="telemetry-grid">
+                            <div class="telemetry-item">
+                                <div class="telemetry-icon">📏</div>
+                                <div class="telemetry-value" id="droneRelAlt">-</div>
+                                <div class="telemetry-label">Yerden Yük.</div>
+                            </div>
+                            <div class="telemetry-item">
+                                <div class="telemetry-icon">🛰️</div>
+                                <div class="telemetry-value" id="droneAltitude">-</div>
+                                <div class="telemetry-label">GPS Yük.</div>
+                            </div>
+                            <div class="telemetry-item">
+                                <div class="telemetry-icon">💨</div>
+                                <div class="telemetry-value" id="droneSpeed">-</div>
+                                <div class="telemetry-label">Yatay Hız</div>
+                            </div>
+                            <div class="telemetry-item">
+                                <div class="telemetry-icon">⬆️</div>
+                                <div class="telemetry-value" id="droneVSpeed">-</div>
+                                <div class="telemetry-label">Dikey Hız</div>
+                            </div>
+                            <div class="telemetry-item">
+                                <div class="telemetry-icon" id="connectionIcon">❌</div>
+                                <div class="telemetry-value" id="droneArmed">-</div>
+                                <div class="telemetry-label">Arm Durumu</div>
+                            </div>
+                            <div class="telemetry-item">
+                                <div class="telemetry-icon">🎯</div>
+                                <div class="telemetry-value" id="droneMode">-</div>
+                                <div class="telemetry-label">Mod</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </div>
+
+        <!-- PLAKA SEÇİM MODAL -->
+        <div id="plateModal" class="modal-overlay" style="display: none">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>🚗 Görev Alanı Seçildi</h3>
+                </div>
+                <div class="modal-body">
+                    <p
+                        id="modalAreaInfo"
+                        style="
+                            margin-bottom: 16px;
+                            color: var(--text-secondary);
+                        "
+                    >
+                        Alan: -
+                    </p>
+
+                    <div class="form-group">
+                        <label for="targetPlateInput"
+                            >Hedef Plaka (opsiyonel)</label
+                        >
+                        <input
+                            type="text"
+                            id="targetPlateInput"
+                            placeholder="34ABC1234"
+                            maxlength="12"
+                            autocomplete="off"
+                        />
+                    </div>
+
+                    <div class="form-group">
+                        <label for="missionAltInput">Tarama İrtifası (m)</label>
+                        <input
+                            type="number"
+                            id="missionAltInput"
+                            value="50"
+                            min="5"
+                            max="200"
+                            step="5"
+                        />
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button id="modalCancelBtn" class="btn btn-secondary">
+                        ❌ İptal
+                    </button>
+                    <button id="modalConfirmBtn" class="btn btn-takeoff">
+                        ✅ Görevi Başlat
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+        <script src="https://unpkg.com/leaflet-geometryutil@0.10.3/src/leaflet.geometryutil.js"></script>
+        <script src="/assets/main.js"></script>
+    </body>
+</html>
