@@ -281,8 +281,7 @@ def generate_launch_description():
     )
 
     # Spawn cars in the world for detection training
-    # PERFORMANCE: Reduced count from 20 to 10 for better simulation performance
-    # Use --cluster-mode and --road-align for more realistic placement
+    # Simple random spawning within a circular area
     scripts_dir = os.path.join(ws_dir, "scripts")
     spawn_cars = TimerAction(
         period=5.0,  # Wait for Gazebo world to fully load
@@ -294,9 +293,10 @@ def generate_launch_description():
                     "--world",
                     world_name,
                     "--count",
-                    "20",  # Reduced from 20 for better performance
-                    "--road-align",    # Align cars to road axes
-                    "--random-tilt",   # Add slight tilts for realism
+                    "12",
+                    "--center", "-10", "-10",
+                    "--radius", "50",
+                    "--incremental-plates",
                 ],
                 output="screen",
                 shell=False,
@@ -403,7 +403,7 @@ def generate_launch_description():
             gimbal_camera_bridge_iris,
             gimbal_control_bridge,
             spawn_cars,
-            spawn_vegetation,
+            # spawn_vegetation,
             map_interface,
             # video_stream_detector,
             uav_control_node,

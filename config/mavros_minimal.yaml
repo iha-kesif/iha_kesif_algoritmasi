@@ -35,6 +35,7 @@
             - "global_position"
             - "setpoint_attitude"
             - "setpoint_raw"
+            - "barometer"
 
         # === PLUGIN CONFIGURATIONS ===
 
@@ -69,3 +70,7 @@
         # Setpoint Raw Plugin
         setpoint_raw:
             thrust_scaling: 1.0
+
+        # Barometer Plugin
+        barometer:
+            frame_id: "base_link"

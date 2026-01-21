@@ -13,8 +13,16 @@ body {
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
+.header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
 h1 {
-    margin: 0 0 10px 0;
+    margin: 0;
     font-size: 24px;
 }
 
@@ -23,7 +31,73 @@ h1 {
     gap: 10px;
     align-items: center;
     flex-wrap: wrap;
+}
+
+/* Header Info Panel - telemetri ve görev bilgileri üstte */
+.header-info-panel {
+    display: flex;
+    gap: 20px;
     margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+    flex-wrap: wrap;
+    align-items: flex-start;
+}
+
+.header-info-section {
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    padding: 8px 12px;
+    min-width: 150px;
+}
+
+.header-info-section h4 {
+    margin: 0 0 6px 0;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.75);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.header-info-section p {
+    margin: 3px 0;
+    font-size: 13px;
+    color: white;
+}
+
+.target-plate-section {
+    background: rgba(231, 76, 60, 0.25);
+    border: 1px solid rgba(231, 76, 60, 0.4);
+}
+
+.target-plate-section.found {
+    background: rgba(39, 174, 96, 0.25);
+    border: 1px solid rgba(39, 174, 96, 0.4);
+}
+
+/* Drone status inline */
+.drone-status-inline {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.drone-status-inline .status-item {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+}
+
+.drone-status-inline .label {
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 11px;
+}
+
+.drone-status-inline .value {
+    color: white;
+    font-weight: bold;
+    font-size: 12px;
 }
 
 .btn {
@@ -105,25 +179,33 @@ h1 {
     animation: pulse 1s infinite;
 }
 
-.btn-secondary {
-    background-color: #95a5a6;
-    color: white;
+.btn-boost {
+    background-color: #ff7f0e;
+    color: #fff;
 }
 
-.btn-secondary:hover {
-    background-color: #7f8c8d;
+.btn-boost:hover {
+    background-color: #e86f00;
 }
 
-.btn-small {
-    padding: 6px 10px;
-    font-size: 11px;
-    background: rgba(255, 255, 255, 0.15);
-    color: white;
-    border: 1px solid rgba(255, 255, 255, 0.25);
+.btn-alt {
+    background-color: #16a085;
+    color: #fff;
 }
 
-.btn-small:hover {
-    background: rgba(255, 255, 255, 0.25);
+.btn-alt:hover {
+    background-color: #13856e;
+}
+
+.btn-ghost {
+    background: rgba(52, 73, 94, 0.1);
+    color: #2c3e50;
+    border: 1px solid rgba(44, 62, 80, 0.2);
+    padding: 8px 14px;
+}
+
+.btn-ghost:hover {
+    background: rgba(44, 62, 80, 0.2);
 }
 
 @keyframes pulse {
@@ -152,19 +234,14 @@ h1 {
 }
 
 #map {
-    height: calc(100vh - 220px);
+    height: calc(100vh - 160px);
     width: 100%;
     border-top: 2px solid #34495e;
 }
 
+/* Info panel artık kullanılmıyor, header-info-panel yerine geçti */
 .info-panel {
-    background-color: white;
-    padding: 15px 20px;
-    border-top: 2px solid #34495e;
-    box-shadow: 0 -2px 4px rgba(0, 0, 0, 0.1);
-    display: flex;
-    gap: 30px;
-    flex-wrap: wrap;
+    display: none;
 }
 
 .info-panel h3 {
@@ -182,16 +259,182 @@ h1 {
 }
 
 #missionInfo,
-#droneInfo {
+#droneInfo,
+#detectionInfo,
+#targetInfo,
+#gimbalControl,
+#yawControl {
     flex: 1;
     min-width: 200px;
 }
 
 #missionInfo p,
-#droneInfo p {
+#droneInfo p,
+#detectionInfo p,
+#targetInfo p {
     margin: 5px 0;
     color: #34495e;
     font-size: 14px;
+}
+
+#gimbalControl {
+    background: linear-gradient(135deg, #1abc9c 0%, #16a085 100%);
+    border-radius: 8px;
+    padding: 10px;
+    color: white;
+}
+
+#gimbalControl h4 {
+    color: white;
+    border-top: none;
+    margin-top: 0;
+}
+
+#gimbalStatus {
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.gimbal-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 4px;
+    align-items: center;
+    justify-items: center;
+    margin-bottom: 8px;
+}
+
+.gimbal-row {
+    display: flex;
+    gap: 4px;
+    justify-content: center;
+}
+
+.gimbal-center-row {
+    gap: 8px;
+}
+
+.gimbal-btn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    color: white;
+    font-size: 18px;
+}
+
+.gimbal-btn:hover {
+    background: rgba(255, 255, 255, 0.3);
+}
+
+.gimbal-presets {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    margin: 8px 0;
+}
+
+.btn-small {
+    padding: 6px 10px;
+    font-size: 11px;
+    background: rgba(255, 255, 255, 0.15);
+    color: white;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.btn-small:hover {
+    background: rgba(255, 255, 255, 0.25);
+}
+
+.gimbal-center {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+}
+
+#yawControl {
+    background: linear-gradient(135deg, #34495e 0%, #2c3e50 100%);
+    border-radius: 8px;
+    padding: 10px;
+    color: white;
+}
+
+#yawControl h4 {
+    color: white;
+    border-top: none;
+    margin-top: 0;
+}
+
+.yaw-buttons {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    margin-top: 8px;
+}
+
+.yaw-buttons .btn-small {
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: white;
+    min-width: 90px;
+}
+
+#nudgeControl {
+    background: linear-gradient(135deg, #9b59b6 0%, #8e44ad 100%);
+    border-radius: 8px;
+    padding: 10px;
+    color: white;
+}
+
+#nudgeControl h4 {
+    color: white;
+    border-top: none;
+    margin-top: 0;
+}
+
+.nudge-step {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 12px;
+}
+
+.nudge-step input {
+    width: 80px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    background: rgba(255, 255, 255, 0.15);
+    color: white;
+}
+
+.nudge-grid {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    margin: 6px 0;
+}
+
+.nudge-middle {
+    gap: 12px;
+}
+
+.nudge-vert {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    margin-top: 6px;
+}
+
+.nudge-btn {
+    min-width: 90px;
+    color: white;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(255, 255, 255, 0.12);
 }
 
 /* Drone status panel */
@@ -222,6 +465,32 @@ h1 {
     color: white;
     font-weight: bold;
     font-size: 12px;
+}
+
+#targetInfo {
+    background: linear-gradient(135deg, #9b59b6 0%, #8e44ad 100%);
+    border-radius: 8px;
+    padding: 10px;
+    color: white;
+}
+
+#targetInfo h4 {
+    color: white;
+    border-top: none;
+    margin-top: 0;
+}
+
+#targetInfo p {
+    color: rgba(255, 255, 255, 0.9);
+}
+
+/* Camera button active state */
+.btn-primary.active {
+    background-color: #e67e22;
+}
+
+.btn-primary.active:hover {
+    background-color: #d35400;
 }
 
 /* Drone marker styling */

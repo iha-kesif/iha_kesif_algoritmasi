@@ -22,7 +22,6 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
-from collections import Counter
 
 import rclpy
 from rclpy.node import Node
@@ -61,7 +60,7 @@ ROUTE_RATE_HZ = 2.0
 ROUTE_LOITER_S = 3.0
 ROUTE_REACH_THRESH_M = 3.0
 ROUTE_REACH_ALT_THRESH_M = 1.0
-ROUTE_TIMEOUT_S = 65.0
+ROUTE_TIMEOUT_S = 165.0
 ROUTE_VISIT_ALT_M = 2.0
 
 
@@ -263,7 +262,7 @@ class UAVControlNode(Node):
         self.route_reach_alt_thresh_m = ROUTE_REACH_ALT_THRESH_M
         self.route_timeout_s = ROUTE_TIMEOUT_S
         self.route_visit_alt = ROUTE_VISIT_ALT_M
-        self.enable_transit_hop = True  # uzun mesafe segmentlerde ekstra tırmanma uygulansın mı?
+        self.enable_transit_hop = False  # TRANSIT HOP DEVRE DISI: uzun mesafe segmentlerde ekstra tırmanma uygulanmasın
         self.reach_confirm_steps = 3  # kaç ardışık ölçümde reach şartı sağlanırsa "reached" sayalım
         self.yolo_enabled_state: Optional[bool] = None
         self.yaw_est_enabled_state: Optional[bool] = None
@@ -393,24 +392,66 @@ class UAVControlNode(Node):
         """Check if detected plate matches target plate. If match, trigger RTL."""
         if not self.target_plate or not plate_text:
             return False
-        
+
         # Normalize both for comparison
         detected = plate_text.strip().upper().replace(" ", "")
         target = self.target_plate.strip().upper().replace(" ", "")
-        
+
         if detected == target:
             self.get_logger().info(f"🎯 TARGET PLATE FOUND: {detected} at ({lat:.6f}, {lon:.6f})")
             self.target_plate_found = True
             self.target_plate_found_location = (lat, lon)
-            
+
             # Publish found event
             self._publish_target_plate_found(detected, lat, lon)
-            
+
             # Stop current mission and return home
             self._trigger_rtl_on_plate_found()
-            
+
             return True
         return False
+
+    def _normalize_plate_text(self, text: Optional[str]) -> Optional[str]:
+        """Upper-case plate text and strip spaces for consistent comparisons."""
+        if not text:
+            return None
+        normalized = "".join(text.strip().upper().split())
+        return normalized if len(normalized) >= 3 else None
+
+    def _select_plate_candidate(
+        self, candidates: List[Tuple[str, Optional[float]]], min_votes: int = 2, min_conf_single: float = 0.55
+    ) -> Tuple[Optional[str], str]:
+        """
+        Pick a plate string from collected OCR hits.
+        Prefers majority vote; if not available, falls back to highest confidence above threshold.
+        Returns (plate_text, reason_key).
+        """
+        stats = {}
+        for raw, conf in candidates:
+            norm = self._normalize_plate_text(raw)
+            if not norm:
+                continue
+            entry = stats.setdefault(norm, {"count": 0, "best_conf": -1.0, "best_raw": norm})
+            entry["count"] += 1
+            c_val = conf if conf is not None else 0.0
+            if c_val > entry["best_conf"]:
+                entry["best_conf"] = c_val
+                entry["best_raw"] = raw.strip()
+
+        if not stats:
+            return None, "no_valid"
+
+        # Majority vote first
+        majority_plate, majority_meta = max(stats.items(), key=lambda kv: (kv[1]["count"], kv[1]["best_conf"]))
+        if majority_meta["count"] >= min_votes:
+            return majority_plate, f"majority_{majority_meta['count']}"
+
+        # Fallback to highest confidence above threshold
+        conf_plate, conf_meta = max(stats.items(), key=lambda kv: kv[1]["best_conf"])
+        if conf_meta["best_conf"] >= min_conf_single:
+            return conf_plate, f"conf_{conf_meta['best_conf']:.2f}"
+
+        return None, "below_threshold"
 
     def _publish_target_plate_found(self, plate: str, lat: float, lon: float):
         """Publish target plate found event."""
@@ -875,22 +916,22 @@ class UAVControlNode(Node):
             self._publish_car_detections(reset=False)
 
     def _attach_plates_to_cars(self, geos: List[GeolocatedDetection]):
-        """Attach plate text to nearest car (pending or scanned) if within 5m. Also check for target plate."""
+        """Attach plate text to nearest car (pending or scanned) if within ~6m. Also check for target plate."""
         updated = False
         for g in geos:
             name = (g.detection.cls_name or "").lower()
             has_plate = ("plate" in name) or bool(g.detection.text)
             if not has_plate:
                 continue
-            
+
             # Check if this is the target plate we're looking for
             if g.detection.text and not self.target_plate_found:
                 if self._check_target_plate(g.detection.text, g.lat, g.lon):
                     # Target plate found! RTL triggered in _check_target_plate
                     continue
-            
+
             best = None
-            best_dist = 5.0
+            best_dist = 6.0  # slightly wider tolerance to handle geo noise during close passes
             pools = [(self.car_detections, False), (self.scanned_cars, True)]
             for pool, _ in pools:
                 for car in pool:
@@ -900,14 +941,18 @@ class UAVControlNode(Node):
                         best = car
             if best:
                 if g.detection.text:
-                    best.detection.text = g.detection.text
-                    best.detection.text_conf = g.detection.text_conf
-                    updated = True
-                    
+                    plate_norm = self._normalize_plate_text(g.detection.text)
+                    if plate_norm:
+                        best.detection.text = plate_norm
+                        if g.detection.text_conf is not None:
+                            prev_conf = best.detection.text_conf or 0.0
+                            best.detection.text_conf = max(prev_conf, g.detection.text_conf)
+                        updated = True
+
                     # Also check target plate on the attached car
                     if not self.target_plate_found:
-                        self._check_target_plate(g.detection.text, best.lat, best.lon)
-                        
+                        self._check_target_plate(best.detection.text, best.lat, best.lon)
+
         if updated:
             self._publish_car_detections(reset=False)
 
@@ -962,7 +1007,8 @@ class UAVControlNode(Node):
                 target_heading_deg=None,
             )
         if plate:
-            car.detection.text = plate
+            norm_plate = self._normalize_plate_text(plate)
+            car.detection.text = norm_plate or plate
             car.detection.text_conf = plate_conf
         self.scanned_cars.append(car)
         self._publish_car_detections(reset=False)
@@ -1128,7 +1174,11 @@ class UAVControlNode(Node):
         return reached, dist, alt_ok
 
     def _circle_around_point(self, center_lat, center_lon, alt, circle_duration=20.0, radius_m=5.0):
-        """Circle a point while facing its center."""
+        """Circle a point while facing its center and sample plate texts.
+
+        Returns:
+            Optional[str]: Plate text chosen via majority/strongest OCR hit during circle
+        """
         rate = 1.0 / self.route_rate_hz
         circle_steps = int(circle_duration * self.route_rate_hz)
 
@@ -1136,10 +1186,14 @@ class UAVControlNode(Node):
             f"[CIRCLE] start center=({center_lat:.6f},{center_lon:.6f}) dur={circle_duration}s r={radius_m}m"
         )
 
+        plate_candidates: List[Tuple[str, Optional[float]]] = []
+        plate_hits = 0
+        capture_every = max(1, int(self.route_rate_hz * 2))  # ~2 Hz sampling
+
         for step in range(circle_steps):
             if not self.follow_route or not rclpy.ok():
                 self.get_logger().info("[CIRCLE] canceled")
-                return
+                return None
 
             angle_deg = (step / max(circle_steps, 1)) * 360.0
             angle_rad = math.radians(angle_deg)
@@ -1153,9 +1207,40 @@ class UAVControlNode(Node):
             )
             _, brg_to_center = gnss_distance(circle_lat, circle_lon, center_lat, center_lon)
             self._publish_setpoint_with_yaw(circle_lat, circle_lon, alt, heading_deg=brg_to_center)
+
+            # sample detections periodically
+            if (step % capture_every) == 0 or step == circle_steps - 1:
+                geos = self.geolocate_detections(
+                    publish=False,
+                    attach_plate_to_cars=True,
+                    add_to_car_list=False,
+                    min_conf=0.65,
+                )
+                if geos:
+                    for g in geos:
+                        if g.detection.text:
+                            plate_candidates.append((g.detection.text, g.detection.text_conf))
+                    plate_hits += sum(
+                        1
+                        for g in geos
+                        if (g.detection.cls_name and "plate" in (g.detection.cls_name or "").lower()) or g.detection.text
+                    )
+
             time.sleep(rate)
 
         self.get_logger().info("[CIRCLE] done")
+
+        if plate_hits > 0:
+            self.get_logger().info(f"[CIRCLE] plate captures: {plate_hits}")
+
+        chosen_plate, reason = self._select_plate_candidate(plate_candidates)
+        if chosen_plate:
+            self.get_logger().info(f"[CIRCLE] selected plate '{chosen_plate}' via {reason}")
+        else:
+            reason_info = f" ({reason})" if reason else ""
+            self.get_logger().info(f"[CIRCLE] no reliable plate text collected{reason_info}")
+
+        return chosen_plate
 
     def look_plate(
         self,
@@ -1190,7 +1275,7 @@ class UAVControlNode(Node):
             (back_lat, back_lon, "back"),
         ]
 
-        plate_texts: List[str] = []
+        plate_candidates: List[Tuple[str, Optional[float]]] = []
 
         for target_lat, target_lon, label in visits:
             brg_to_car = gnss_distance(target_lat, target_lon, center_lat, center_lon)[1]
@@ -1242,7 +1327,7 @@ class UAVControlNode(Node):
                     if geos:
                         for g in geos:
                             if g.detection.text:
-                                plate_texts.append(g.detection.text)
+                                plate_candidates.append((g.detection.text, g.detection.text_conf))
                         plate_hits += sum(
                             1
                             for g in geos
@@ -1251,23 +1336,14 @@ class UAVControlNode(Node):
                 step += 1
                 time.sleep(rate)
         if plate_hits > 0:
-            self.get_logger().info(f"[LOOK_PLATE] {label} plate captures: {plate_hits}")
+            self.get_logger().info(f"[LOOK_PLATE] plate captures during front/back: {plate_hits}")
 
-        chosen_plate = None
-        min_hits_required = 2  # accept a plate only if seen at least twice
-        if plate_texts:
-            counts = Counter(plate_texts)
-            plate, count_val = counts.most_common(1)[0]
-            if count_val >= min_hits_required:
-                chosen_plate = plate
-                self.get_logger().info(f"[LOOK_PLATE] majority plate '{chosen_plate}' (count={count_val})")
-            else:
-                self.get_logger().info(
-                    f"[LOOK_PLATE] plate texts seen but below threshold "
-                    f"(best='{plate}' count={count_val}, required={min_hits_required})"
-                )
+        chosen_plate, reason = self._select_plate_candidate(plate_candidates)
+        if chosen_plate:
+            self.get_logger().info(f"[LOOK_PLATE] selected plate '{chosen_plate}' via {reason}")
         else:
-            self.get_logger().info("[LOOK_PLATE] no plate text collected for this car")
+            reason_info = f" ({reason})" if reason else ""
+            self.get_logger().info(f"[LOOK_PLATE] no reliable plate text collected for this car{reason_info}")
 
         # finalize scanned car with plate if available
         self._mark_car_scanned(center_lat, center_lon, plate=chosen_plate, plate_conf=None)
@@ -1366,8 +1442,8 @@ class UAVControlNode(Node):
 
                         time.sleep(rate)
 
-                    # descend to target alt if we transited high
-                    if reached and transit_alt > alt:
+                    # descend to target alt if we transited high (only if transit hop enabled)
+                    if self.enable_transit_hop and reached and transit_alt > alt:
                         steps = 10
                         for s in range(steps):
                             if not self.follow_route or not rclpy.ok():
@@ -1389,8 +1465,8 @@ class UAVControlNode(Node):
                             self.look_plate(lat, lon, alt, wp_heading)
                         else:
                             self.get_logger().info(f"[ROUTE] WP {i+1}: no heading -> circle fallback")
-                            self._circle_around_point(lat, lon, alt, circle_duration=30.0, radius_m=5.0)
-                            self._mark_car_scanned(lat, lon)
+                            plate = self._circle_around_point(lat, lon, alt, circle_duration=30.0, radius_m=4.0)
+                            self._mark_car_scanned(lat, lon, plate=plate, plate_conf=None)
                         
                         # Update route state with visited info
                         self._publish_route_state(waypoints_with_alt, current_index=i+1, active=True, source=source, visited_indices=visited_set)

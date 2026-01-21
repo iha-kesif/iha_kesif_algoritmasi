@@ -159,6 +159,14 @@
         <always_on>1</always_on>
         <update_rate>1000.0</update_rate>
       </sensor>
+      <sensor name="barometer_sensor" type="air_pressure">
+        <pose>0 0 0 0 0 0</pose>
+        <always_on>1</always_on>
+        <update_rate>50.0</update_rate>
+        <air_pressure>
+          <pressure>101325</pressure>
+        </air_pressure>
+      </sensor>
     </link>
     <joint name='imu_joint' type='revolute'>
       <child>imu_link</child>

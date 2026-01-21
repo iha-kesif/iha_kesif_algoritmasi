@@ -16,81 +16,84 @@
     </head>
     <body>
         <div class="header">
-            <h1>UAV Keşif Haritası</h1>
-            <div class="control-panel">
-                <button id="takeoffBtn" class="btn btn-success">
-                    🚀 Kalkış
-                </button>
-                <button id="gotoBtn" class="btn btn-info">🎯 Hedefe Git</button>
-                <button id="cancelMissionBtn" class="btn btn-warning">
-                    🛑 Görevi İptal
-                </button>
-                <div class="status-indicator">
-                    <span id="uavStatus">Durum: Bağlantı Bekleniyor</span>
-                    <span id="uavMode">Mod: -</span>
+            <div class="header-top">
+                <h1>UAV Keşif Haritası</h1>
+                <div class="control-panel">
+                    <button id="takeoffBtn" class="btn btn-success">
+                        🚀 Kalkış
+                    </button>
+                    <button id="gotoBtn" class="btn btn-info">
+                        🎯 Hedefe Git
+                    </button>
+                    <button id="cancelMissionBtn" class="btn btn-warning">
+                        🛑 Görevi İptal
+                    </button>
+                    <div class="status-indicator">
+                        <span id="uavStatus">Durum: Bağlantı Bekleniyor</span>
+                        <span id="uavMode">Mod: -</span>
+                    </div>
+                </div>
+            </div>
+            <div class="header-info-panel">
+                <div id="missionInfo" class="header-info-section">
+                    <h4>📋 Görev Bilgileri</h4>
+                    <p id="missionArea">Alan: -</p>
+                    <p id="liveArea" class="live-area">Canlı Alan: -</p>
+                </div>
+                <div
+                    id="targetPlateInfo"
+                    class="header-info-section target-plate-section"
+                >
+                    <h4>🔍 Hedef Plaka</h4>
+                    <p id="targetPlateDisplay">Hedef plaka seçilmedi</p>
+                    <button
+                        id="clearTargetPlateBtn"
+                        class="btn btn-small btn-secondary"
+                        style="display: none"
+                    >
+                        🗑️ Temizle
+                    </button>
+                </div>
+                <div id="droneInfo" class="header-info-section">
+                    <h4>🚁 Drone Durumu</h4>
+                    <div class="drone-status-inline">
+                        <span class="status-item">
+                            <span class="label">Konum:</span>
+                            <span id="dronePosition" class="value"
+                                >Bekleniyor...</span
+                            >
+                        </span>
+                        <span class="status-item">
+                            <span class="label">Yükseklik:</span>
+                            <span id="droneRelAlt" class="value">-</span>
+                        </span>
+                        <span class="status-item">
+                            <span class="label">GPS Alt:</span>
+                            <span id="droneAltitude" class="value">-</span>
+                        </span>
+                        <span class="status-item">
+                            <span class="label">Hız:</span>
+                            <span id="droneSpeed" class="value">-</span>
+                        </span>
+                        <span class="status-item">
+                            <span class="label">Vz:</span>
+                            <span id="droneVSpeed" class="value">-</span>
+                        </span>
+                        <span class="status-item">
+                            <span id="droneConnection" class="value"
+                                >❌ Bağlantı Yok</span
+                            >
+                        </span>
+                        <span class="status-item">
+                            <span id="droneArmed" class="value"
+                                >❌ Disarmed</span
+                            >
+                        </span>
+                    </div>
                 </div>
             </div>
         </div>
         <div id="map"></div>
-        <div class="info-panel">
-            <div id="missionInfo">
-                <h3>Görev Bilgileri</h3>
-                <p>
-                    Görev alanı işaretlemek için haritada çizim araçlarını
-                    kullanın.
-                </p>
-                <p id="missionArea">Alan: -</p>
-                <p id="liveArea" class="live-area">Canlı Alan: -</p>
-            </div>
-            <div id="targetPlateInfo" class="target-plate-panel">
-                <h4>🔍 Hedef Plaka</h4>
-                <p id="targetPlateDisplay">Hedef plaka seçilmedi</p>
-                <button
-                    id="clearTargetPlateBtn"
-                    class="btn btn-small btn-secondary"
-                    style="display: none"
-                >
-                    🗑️ Temizle
-                </button>
-            </div>
-            <div id="droneInfo">
-                <h4>🚁 Drone Durumu</h4>
-                <div class="drone-status-panel">
-                    <div class="status-row">
-                        <span class="label">Konum:</span>
-                        <span id="dronePosition" class="value"
-                            >Bekleniyor...</span
-                        >
-                    </div>
-                    <div class="status-row">
-                        <span class="label">Yerden Yükseklik:</span>
-                        <span id="droneRelAlt" class="value">-</span>
-                    </div>
-                    <div class="status-row">
-                        <span class="label">GPS Yükseklik:</span>
-                        <span id="droneAltitude" class="value">-</span>
-                    </div>
-                    <div class="status-row">
-                        <span class="label">Yatay Hız:</span>
-                        <span id="droneSpeed" class="value">-</span>
-                    </div>
-                    <div class="status-row">
-                        <span class="label">Dikey Hız:</span>
-                        <span id="droneVSpeed" class="value">-</span>
-                    </div>
-                    <div class="status-row">
-                        <span class="label">Bağlantı:</span>
-                        <span id="droneConnection" class="value"
-                            >❌ Bağlantı Yok</span
-                        >
-                    </div>
-                    <div class="status-row">
-                        <span class="label">Arm:</span>
-                        <span id="droneArmed" class="value">❌ Disarmed</span>
-                    </div>
-                </div>
-            </div>
-        </div>
         <!-- Target Plate Modal -->
         <div id="plateModal" class="modal-overlay" style="display: none">
             <div class="modal-content">

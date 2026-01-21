@@ -442,8 +442,8 @@ function updateStatus(message, level = "info") {
         level === "success"
             ? "rgba(39, 174, 96, 0.3)"
             : level === "error"
-              ? "rgba(231, 76, 60, 0.3)"
-              : "rgba(255, 255, 255, 0.1)";
+                ? "rgba(231, 76, 60, 0.3)"
+                : "rgba(255, 255, 255, 0.1)";
 }
 
 function updateMissionInfo(coords, area) {
@@ -624,8 +624,8 @@ function handleGeolocatedDetections(payload) {
     const list = Array.isArray(payload.all_detections)
         ? payload.all_detections
         : Array.isArray(payload.detections)
-          ? payload.detections
-          : [];
+            ? payload.detections
+            : [];
     if (!list.length) return;
 
     const ts = payload.timestamp || nowMs();
